@@ -12,10 +12,11 @@
 namespace larp::launcher {
 
 inline constexpr std::wstring_view kReleaseHost = L"api.github.com";
-inline constexpr std::wstring_view kReleasePath = L"/repos/larpcity/larpcity-neo/releases?per_page=10";
-inline constexpr std::string_view kReleasePage = "https://github.com/larpcity/larpcity-neo/releases";
-inline constexpr std::string_view kIssuePage = "https://github.com/larpcity/larpcity-neo/issues/new";
-inline constexpr std::wstring_view kUserAgent = L"LarpNeo-Launcher";
+// The fork's repository (GitHub names cannot hold "+": LXlarp++ lives at leixner/LXlarp).
+inline constexpr std::wstring_view kReleasePath = L"/repos/leixner/LXlarp/releases?per_page=10";
+inline constexpr std::string_view kReleasePage = "https://github.com/leixner/LXlarp/releases";
+inline constexpr std::string_view kIssuePage = "https://github.com/leixner/LXlarp/issues/new";
+inline constexpr std::wstring_view kUserAgent = L"LXlarp-Launcher";
 
 struct Release {
   std::string tag;
