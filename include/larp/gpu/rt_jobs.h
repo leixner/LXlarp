@@ -146,6 +146,25 @@ template <class Items>
   return &items[cursor++].second;
 }
 
+// What copied barriers ahead of CopyRaytracingAccelerationStructure and the
+// positions' copy that goes with it, each once (upstream larp #5484): always
+// the source; the destination where it is another buffer (a reused
+// destination's earlier reads and writes on the list); the positions' pool
+// where the positions are copied.
+template <class T>
+[[nodiscard]] constexpr std::pair<std::array<T, 3>, usize> pre_copy_uav_targets(T from, T dest,
+                                                                                const std::optional<T>& pool) {
+  std::array<T, 3> out{from, from, from};
+  usize len = 1;
+  if (!(dest == from)) out[len++] = dest;
+  if (pool) {
+    bool seen = false;
+    for (usize i = 0; i < len; ++i) seen = seen || out[i] == *pool;
+    if (!seen) out[len++] = *pool;
+  }
+  return {out, len};
+}
+
 // ---- calls ----
 
 struct JobCalls {

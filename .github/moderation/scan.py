@@ -26,6 +26,7 @@ TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 # Hosts a link to a file may point at without being suspicious.
 ALLOWED_HOSTS = (
     "github.com/larpcity/",
+    "github.com/leixner/LXlarp/",
     # Files attached through GitHub's own upload (bug reports attach log zips).
     "github.com/user-attachments/",
     "user-images.githubusercontent.com",
@@ -106,7 +107,7 @@ def split_quoted(text):
 
 NOTE = ("A comment was removed automatically because it asked readers to download "
         "or run code. Never paste commands from other users into PowerShell or a terminal, "
-        "and only download LarpCity from github.com/larpcity releases.")
+        "and only download LXlarp++ from github.com/leixner/LXlarp releases.")
 
 
 def api(method, path, body=None):

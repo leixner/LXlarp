@@ -98,3 +98,16 @@ TEST(bcpack_rejects_bad_tables_and_format) {
   std::vector<u8> src(64, 0), dst(16, 0);
   CHECK(!bcpack::decode(2, src, dst, **t).has_value());  // BC2 is not supported
 }
+
+// Upstream #5699: a model whose buckets do not cover 65536 slots is refused.
+TEST(bcpack_table_parser_rejects_a_model_that_does_not_tile_65536) {
+  const auto builtin = bcpack::builtin_blob();
+  std::vector<u8> bytes(builtin.begin(), builtin.end());
+  const u16 first = static_cast<u16>(bytes[0] | (bytes[1] << 8));
+  const u16 bumped = static_cast<u16>(first + 1);
+  bytes[0] = static_cast<u8>(bumped);
+  bytes[1] = static_cast<u8>(bumped >> 8);
+  const auto parsed = bcpack::parse_with(bytes, false);
+  CHECK(!parsed.has_value());
+  CHECK((!parsed.has_value() && parsed.error().code == larp::Errc::Malformed));
+}

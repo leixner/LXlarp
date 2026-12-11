@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "larp/gpu/host_report.h"
+#include "larp/gpu/pipeline.h"
 
 namespace larp::gpu::host {
 
@@ -206,6 +207,12 @@ void Meter::frame_at(void* hwnd, i64 now) {
   const f64 fps = fr / secs_f64(elapsed);
   const f64 ms = secs_f64(elapsed) * 1000.0 / fr;
   const f64 draws = static_cast<f64>(drawn_now - drawn) / fr;
+  // Gameplay frames for the pipelines' waits in play (upstream #2673).
+  if (draws >= 500.0) {
+    pipeline::note_gameplay_frames(frames);
+  } else {
+    pipeline::note_non_gameplay_window();
+  }
   since = now;
   frames = 0;
   drawn = drawn_now;

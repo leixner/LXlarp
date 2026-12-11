@@ -94,13 +94,8 @@ std::optional<Ready> make_ready() {
     return std::nullopt;
   }
   if (g_calls.said_on != nullptr) g_calls.said_on(size >> 20);
-  const u32 dwords = kCountsDwords;
-  if (g_calls.shared_buffer == nullptr) return std::nullopt;
-  std::optional<std::pair<HostRef, u8*>> shared = g_calls.shared_buffer(u64{dwords} * 4);
-  if (!shared) return std::nullopt;
-  HostRef counts = std::move(shared->first);
-  name(counts, "host ray tracing counts");
-  std::memset(shared->second, 0, usize{dwords} * 4);
+  HostRef counts = make_counts(g_calls.counts_on_card != nullptr && g_calls.counts_on_card());
+  if (!counts) return std::nullopt;
   HostRef empty = make_empty(device);
   if (!empty) return std::nullopt;
   const u64 empty_gpu = gpu_of(empty);
@@ -115,6 +110,22 @@ std::optional<Ready> make_ready() {
   r.counts_gpu = counts_gpu;
   r.copies = std::move(*copies);
   return r;
+}
+
+HostRef make_counts(bool on_card) {
+  HostRef counts;
+  if (on_card) {
+    if (g_calls.uav_buffer == nullptr) return nullptr;
+    counts = g_calls.uav_buffer(kCountsBytes);
+  } else {
+    if (g_calls.shared_buffer == nullptr) return nullptr;
+    std::optional<std::pair<HostRef, u8*>> shared = g_calls.shared_buffer(kCountsBytes);
+    if (!shared) return nullptr;
+    std::memset(shared->second, 0, static_cast<usize>(kCountsBytes));
+    counts = std::move(shared->first);
+  }
+  if (counts) name(counts, "host ray tracing counts");
+  return counts;
 }
 
 std::optional<Copies> make_copies(const HostRef& device, u64 size) {

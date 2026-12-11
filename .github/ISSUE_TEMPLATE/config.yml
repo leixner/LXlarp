@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Regular LarpCity builds (v1.2.x)
+  - name: Official LarpCity builds
     url: https://github.com/larpcity/larp/issues
-    about: Problems with the regular builds go to the larp repo, not here.
+    about: LXlarp++ is an unofficial fork. Problems with the official LarpCity or LarpCity Neo builds go to their repositories, not here.
   - name: Safety notice
-    url: https://github.com/larpcity/larpcity-neo/releases
-    about: Only download Neo from this repo's Releases. Never run commands or files that other users post in comments; such comments are removed automatically.
+    url: https://github.com/leixner/LXlarp/releases
+    about: Only download LXlarp++ from this repo's Releases. Never run commands or files that other users post in comments. Such comments are removed automatically.

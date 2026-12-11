@@ -6,7 +6,10 @@
 #include <cstring>
 #include <thread>
 #include <tuple>
+#include <algorithm>
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 #include <memory>
 #include <optional>
 #include <span>
@@ -228,4 +231,82 @@ TEST(gpu_shadow_copy_wide_copies_and_finds_whole_pieces) {
     want.emplace_back(lo, hi - lo);
   }
   CK(found[0] == want);
+}
+
+// ---- Upstream #5561: carded copies join card_dirty's walk before they are published ----
+
+namespace {
+struct MockCard {
+  std::mutex lock;
+  std::vector<sh::Range> dirty;
+};
+std::vector<sh::Range> take_mock_dirty(MockCard& card) {
+  std::lock_guard g(card.lock);
+  return std::exchange(card.dirty, {});
+}
+}  // namespace
+
+TEST(gpu_shadow_note_carded_and_card_dirty_prune_dropped_losers_and_join_ranges) {
+  std::mutex lock;
+  std::vector<std::weak_ptr<MockCard>> carded;
+  auto loser = std::make_shared<MockCard>();
+  sh::detail::note_carded_in(lock, carded, loser);
+  loser.reset();
+  auto winner = std::make_shared<MockCard>();
+  sh::detail::note_carded_in(lock, carded, winner);
+  // The loser is let go by the next note.
+  CHECK(carded.size() == 1);
+  winner->dirty = {{64, 128}, {0, 64}, {256, 512}};
+  auto dirty = sh::detail::card_dirty_from(lock, carded, take_mock_dirty);
+  REQUIRE(dirty.size() == 1);
+  CHECK(dirty[0].first == winner);
+  CHECK(dirty[0].second == (std::vector<sh::Range>{{0, 128}, {256, 512}}));
+  dirty.clear();
+  winner.reset();
+  CHECK(sh::detail::card_dirty_from(lock, carded, take_mock_dirty).empty());
+  CHECK(carded.empty());
+}
+
+TEST(gpu_shadow_carded_registration_is_visible_as_soon_as_a_copy_is_published) {
+  std::mutex lock;
+  std::vector<std::weak_ptr<MockCard>> carded;
+  std::shared_mutex table_lock;
+  std::map<u64, std::shared_ptr<MockCard>> table;
+  for (u64 i = 0; i < 64; ++i) table[0x1000 * (i + 1)] = nullptr;
+  std::thread writer([&] {
+    for (u64 i = 0; i < 64; ++i) {
+      auto copy = std::make_shared<MockCard>();
+      sh::detail::note_carded_in(lock, carded, copy);
+      {
+        std::unique_lock w(table_lock);
+        table[0x1000 * (i + 1)] = copy;
+      }
+      // The work after the publication that used to come before the registration.
+      std::this_thread::yield();
+    }
+  });
+  bool all_seen = true;
+  for (u64 i = 0; i < 64; ++i) {
+    std::shared_ptr<MockCard> seen;
+    for (;;) {
+      {
+        std::shared_lock r(table_lock);
+        seen = table[0x1000 * (i + 1)];
+      }
+      if (seen) break;
+      std::this_thread::yield();
+    }
+    const sh::Range range{usize(i) * 16, usize(i) * 16 + 16};
+    {
+      std::lock_guard g(seen->lock);
+      seen->dirty.push_back(range);
+    }
+    const auto flushed = sh::detail::card_dirty_from(lock, carded, take_mock_dirty);
+    const bool found = std::any_of(flushed.begin(), flushed.end(), [&](const auto& f) {
+      return f.first == seen && f.second == std::vector<sh::Range>{range};
+    });
+    all_seen = all_seen && found;
+  }
+  writer.join();
+  CHECK(all_seen);
 }

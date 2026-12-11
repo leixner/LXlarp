@@ -2,6 +2,7 @@
 // empty top level over stand-in calls (the tables and the pool are put back after).
 #include "larp/gpu/rt_ready.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -98,4 +99,38 @@ TEST(gpu_rt_ready_buffers_passes_empty) {
   CK(rt::ready() == nullptr && rt::made() == nullptr);  // hooked null: not made
   rt::set_ready_calls(saved);
   rt::set_pool_calls(saved_pool);
+}
+
+// Upstream #2335 (rt.rs counts_buffer_uses_device_local_vram_without_diagnostics_and_covers_all_slots): the counts
+// buffer covers every slot the shaders count in, and with LARP_NEO_RT_COUNTS_ON_CARD it is a buffer of the card's
+// own memory, else the release's mapped and zeroed one.
+TEST(gpu_rt_ready_the_counts_buffer_on_the_card_with_its_switch) {
+  static_assert(rt::kCountsBytes == u64{rt::kCountsDwords} * 4);
+  static_assert(rt::kCountDwords <= rt::kPositionCountsAt);
+  static_assert(rt::kCountsBytes >= u64{rt::kPositionCountsAt + rt::kPositionCounts} * 4);
+  const rt::ReadyCalls saved = rt::ready_calls();
+  static std::vector<std::string> asked;
+  static std::vector<u8> mapped;
+  asked.clear();
+  rt::ReadyCalls c = stand_ins();
+  c.uav_buffer = [](u64 size) -> rt::HostRef {
+    asked.push_back("card " + std::to_string(size));
+    return obj();
+  };
+  c.shared_buffer = [](u64 size) -> std::optional<std::pair<rt::HostRef, u8*>> {
+    asked.push_back("mapped " + std::to_string(size));
+    mapped.assign(static_cast<usize>(size), 0xAB);
+    return std::pair<rt::HostRef, u8*>(obj(), mapped.data());
+  };
+  rt::set_ready_calls(c);
+  CK(rt::make_counts(true) != nullptr);
+  CK(asked.size() == 1 && asked[0] == "card " + std::to_string(rt::kCountsBytes));
+  CK(rt::make_counts(false) != nullptr);
+  CK(asked.size() == 2 && asked[1] == "mapped " + std::to_string(rt::kCountsBytes));
+  CK(std::ranges::all_of(mapped, [](u8 b) { return b == 0; }));
+  // No card buffer: none (make_ready then makes no Ready).
+  c.uav_buffer = [](u64) -> rt::HostRef { return nullptr; };
+  rt::set_ready_calls(c);
+  CK(rt::make_counts(true) == nullptr);
+  rt::set_ready_calls(saved);
 }
