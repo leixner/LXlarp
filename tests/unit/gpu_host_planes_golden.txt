@@ -429,7 +429,6 @@ op twin r4 r3 through false rows 1 plane true sub [2, 4, 4, 3, 0, 0] colour fals
 counters 4 3 36 1
 case 4
 op twin r1 r8 through false rows 3 plane true sub [1, 0, 2, 1, 0, 0] colour true
-CopyTextureRegion r8[1] 0 0 0 r1[1] false
 op twin r4 r4 through false rows 2 plane true sub [1, 0, 1, 1, 0, 0] colour true
 CopyTextureRegion r4[1] 0 0 0 r4[1] false
 op plane r8 r3
@@ -917,7 +916,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op twin r4 r3 through false rows 3 plane true sub [2, 0, 0, 0, 0, 0] colour false
 CopyTextureRegion r4[2] 0 0 0 r3[2] false
 op twin r6 r5 through false rows 0 plane true sub [2, 0, 0, 0, 0, 0] colour true
-CopyTextureRegion r5[2] 0 0 0 r6[2] false
 op twin r3 r7 through false rows 2 plane true sub [0, 4, 2, 2, 0, 0] colour true
 counters 12 12 71 7
 case 10
@@ -1338,7 +1336,6 @@ CopyTextureRegion r5[2] 0 0 0 r20@184794624:28x35x1/512:72 false
 CopyTextureRegion r5[3] 0 0 0 r20@227348736:38x67x1/2560:32 false
 ResourceBarrier r20 0x800 0x0
 op twin r4 r3 through false rows 1 plane true sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r3[3] false
 counters 23 18 92 11
 case 20
 op twin r6 r6 through false rows 0 plane false sub [0, 1, 0, 3, 0, 0] colour false
@@ -1347,7 +1344,6 @@ CopyTextureRegion r6[3] 0 0 0 r6[3] false
 op twin r4 r8 through false rows 3 plane true sub [1, 0, 3, 1, 0, 0] colour false
 CopyTextureRegion r4[1] 0 0 0 r8[1] false
 op twin r3 r2 through false rows 1 plane false sub [3, 0, 3, 1, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r2[3] false
 op plane r2 r8
 HOST
 HOST
@@ -1466,7 +1462,6 @@ DrawInstanced 3 1 0 0
 counters 30 19 98 11
 case 24
 op twin r4 r7 through false rows 0 plane false sub [2, 0, 1, 0, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r7[2] false
 counters 31 19 98 11
 case 25
 op twin r4 r8 through true rows 0 plane false sub [2, 0, 1, 0, 0, 0] colour true
@@ -1522,7 +1517,6 @@ HOST
 op twin r8 r2 through false rows 3 plane false sub [0, 0, 0, 1, 0, 0] colour false
 CopyTextureRegion r8[0] 0 0 0 r2[0] false
 op twin r1 r3 through false rows 2 plane true sub [3, 0, 0, 0, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r3[3] false
 counters 34 20 101 11
 case 27
 op twin r1 r1 through true rows 1 plane true sub [3, 3, 3, 4, 0, 0] colour false
@@ -2616,7 +2610,6 @@ ResourceBarrier r20 0x800 0x0
 counters 68 43 158 27
 case 52
 op twin r3 r7 through false rows 0 plane false sub [3, 0, 4, 2, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r7[3] false
 op twin r2 r7 through true rows 2 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@20701184:74x9x1/3328:54 0 0 0 r7[0] false
@@ -2913,7 +2906,6 @@ ResourceBarrier r20 0x800 0x0
 op twin r2 r7 through false rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r7 r2
 op twin r2 r5 through false rows 2 plane true sub [1, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r2[1] 0 0 0 r5[1] false
 counters 72 48 182 29
 case 55
 op twin r8 r4 through true rows 3 plane true sub [3, 0, 1, 2, 0, 0] colour false
@@ -2927,7 +2919,6 @@ CopyTextureRegion r8[4] 0 0 0 r20@217096704:90x89x1/2304:90 false
 CopyTextureRegion r8[5] 0 0 0 r20@113381632:97x7x1/1792:48 false
 ResourceBarrier r20 0x800 0x0
 op twin r1 r1 through false rows 3 plane true sub [2, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r1[2] 0 0 0 r1[2] false
 op plane r8 r5
 HOST
 HOST
@@ -3098,7 +3089,6 @@ HOST
 counters 75 49 189 29
 case 60
 op twin r7 r1 through false rows 3 plane false sub [3, 0, 1, 4, 0, 0] colour false
-CopyTextureRegion r7[3] 0 0 0 r1[3] false
 op plane r6 r6
 HOST
 HOST
@@ -3113,7 +3103,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 15 87745a568190533f ps 33 a52906fd1ca79e2c mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 20 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=20
 op twin r4 r3 through false rows 1 plane false sub [2, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r3[2] false
 op plane r7 r6
 HOST
 HOST
@@ -3348,7 +3337,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 53 sample 1 0 node 0 flags 0
 op twin r2 r8 through true rows 0 plane false sub [3, 0, 1, 0, 0, 0] colour false
 op twin r8 r7 through false rows 3 plane true sub [2, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r7[2] false
 op twin r8 r8 through true rows 0 plane false sub [1, 4, 1, 2, 0, 0] colour true
 counters 83 54 195 31
 case 69
@@ -6359,7 +6347,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Unspecified error (0x80004005) steps=false format=41
 op twin r4 r1 through false rows 2 plane true sub [3, 0, 0, 0, 0, 0] colour true
-CopyTextureRegion r1[3] 0 0 0 r4[3] false
 op plane r8 r1
 HOST
 HOST
@@ -6406,7 +6393,6 @@ op twin r2 r8 through false rows 3 plane false sub [3, 2, 2, 2, 0, 0] colour tru
 counters 133 98 412 57
 case 124
 op twin r8 r8 through false rows 0 plane true sub [2, 0, 0, 2, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r8[2] false
 op plane r1 r7
 HOST
 HOST
@@ -7233,7 +7219,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 55 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=55
 op twin r1 r6 through false rows 0 plane true sub [2, 0, 3, 0, 0, 0] colour true
-CopyTextureRegion r6[2] 0 0 0 r1[2] false
 op plane r4 r7
 HOST
 HOST
@@ -9071,7 +9056,6 @@ CopyResource r7 r7
 counters 175 161 571 86
 case 177
 op twin r2 r5 through false rows 1 plane true sub [3, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r2[3] 0 0 0 r5[3] false
 op twin r1 r8 through true rows 1 plane false sub [3, 1, 4, 4294967293, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@108625664:74x36x1/768:25 0 0 0 r8[0] false
@@ -9774,7 +9758,6 @@ RSSetViewports 0.0 0.0 159.0 181.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 159 181
 DrawInstanced 3 1 0 0
 op twin r3 r4 through false rows 0 plane true sub [4, 0, 3, 3, 0, 0] colour false
-CopyTextureRegion r3[4] 0 0 0 r4[4] false
 op plane r1 r1
 HOST
 HOST
@@ -9885,7 +9868,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN shaders of ours: one did not compile: bad �� bytes �
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=20
 op twin r4 r3 through false rows 3 plane false sub [3, 0, 1, 2, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r4[3] false
 op plane r5 r8
 HOST
 HOST
@@ -10027,7 +10009,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o104 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 45 sample 1 0 node 0 flags 0
 op twin r6 r5 through false rows 2 plane true sub [3, 0, 4, 4294967295, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r5[3] false
 counters 213 187 619 103
 case 204
 op plane r6 r1
@@ -12142,7 +12123,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r6[0] 0 0 0 r20@93160448:72x39x1/2048:94 false
 ResourceBarrier r20 0x800 0x0
 op twin r8 r1 through false rows 3 plane true sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r8[3] 0 0 0 r1[3] false
 op plane r8 r5
 HOST
 HOST
@@ -12431,7 +12411,6 @@ CopyTextureRegion r6[2] 0 0 0 r20@162191616:78x45x1/1024:73 false
 CopyTextureRegion r6[3] 0 0 0 r20@10994944:79x76x1/768:8 false
 ResourceBarrier r20 0x800 0x0
 op twin r8 r3 through false rows 0 plane false sub [2, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r3[2] 0 0 0 r8[2] false
 op plane r4 r3
 HOST
 HOST
@@ -13915,7 +13894,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=false format=53
 op twin r1 r2 through false rows 1 plane true sub [4, 2, 1, 1, 0, 0] colour false
 op twin r8 r3 through false rows 0 plane true sub [2, 0, 2, 2, 0, 0] colour true
-CopyTextureRegion r3[2] 0 0 0 r8[2] false
 counters 286 243 888 135
 case 277
 op twin r3 r6 through false rows 1 plane false sub [0, 1, 1, 1, 0, 0] colour true
@@ -13957,7 +13935,6 @@ HOST
 counters 286 246 888 135
 case 280
 op twin r7 r4 through false rows 3 plane false sub [2, 0, 3, 1, 0, 0] colour true
-CopyTextureRegion r4[2] 0 0 0 r7[2] false
 counters 286 247 888 135
 case 281
 op twin r4 r8 through false rows 0 plane false sub [3, 0, 2, 2, 0, 0] colour false
@@ -16143,7 +16120,6 @@ ResourceBarrier r20 0x800 0x0
 op twin r5 r5 through false rows 1 plane true sub [2, 0, 1, 2, 0, 0] colour false
 CopyTextureRegion r5[2] 0 0 0 r5[2] false
 op twin r4 r8 through false rows 3 plane true sub [2, 0, 4, 1, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r8[2] false
 counters 337 301 1016 163
 case 329
 op twin r4 r6 through false rows 0 plane true sub [1, 3, 4, 4, 0, 0] colour true
@@ -16471,7 +16447,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=45
 op twin r4 r7 through false rows 0 plane false sub [4, 0, 1, 0, 0, 0] colour false
-CopyTextureRegion r4[4] 0 0 0 r7[4] false
 counters 342 306 1036 167
 case 335
 op plane r1 r6
@@ -16681,7 +16656,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005) steps=false format=45
 op twin r7 r2 through false rows 2 plane false sub [1, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r2[1] 0 0 0 r7[1] false
 counters 346 311 1047 170
 case 339
 op twin r4 r4 through false rows 0 plane true sub [1, 0, 3, 1, 0, 0] colour true
@@ -16930,7 +16904,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r7[1] 0 0 0 r20@152440064:85x0x1/1280:14 false
 ResourceBarrier r20 0x800 0x0
 op twin r4 r1 through false rows 1 plane true sub [3, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r1[3] 0 0 0 r4[3] false
 op plane r4 r2
 HOST
 HOST
@@ -17113,7 +17086,6 @@ CopyTextureRegion r2[1] 0 0 0 r20@158323456:39x86x1/2560:48 false
 CopyTextureRegion r2[2] 0 0 0 r20@203464192:97x86x1/1280:39 false
 ResourceBarrier r20 0x800 0x0
 op twin r7 r2 through false rows 2 plane false sub [3, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r2[3] 0 0 0 r7[3] false
 op plane r7 r4
 HOST
 counters 362 326 1059 178
@@ -17570,7 +17542,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=40
 op twin r5 r5 through false rows 1 plane false sub [2, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r5[2] false
 op twin r8 r5 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op plane r4 r3
 HOST
@@ -17610,7 +17581,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op twin r6 r6 through false rows 2 plane true sub [2, 0, 0, 2, 0, 0] colour true
 CopyTextureRegion r6[2] 0 0 0 r6[2] false
 op twin r1 r4 through false rows 1 plane true sub [3, 0, 3, 2, 0, 0] colour true
-CopyTextureRegion r4[3] 0 0 0 r1[3] false
 counters 369 336 1095 184
 case 363
 op plane r6 r3
@@ -18426,7 +18396,6 @@ ResourceBarrier r20 0x800 0x0
 counters 387 348 1141 191
 case 383
 op twin r4 r1 through false rows 3 plane false sub [4, 0, 3, 4, 0, 0] colour true
-CopyTextureRegion r1[4] 0 0 0 r4[4] false
 op twin r1 r4 through true rows 2 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@117059328:76x75x1/3072:68 0 0 0 r4[0] false
@@ -18436,7 +18405,6 @@ CopyTextureRegion r1[2] 0 0 0 r20@117059328:76x75x1/3072:68 false
 CopyTextureRegion r1[3] 0 0 0 r20@177240320:6x29x1/1280:93 false
 ResourceBarrier r20 0x800 0x0
 op twin r1 r8 through false rows 2 plane false sub [3, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r8[3] false
 op twin r1 r5 through true rows 1 plane true sub [2, 0, 3, 0, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@140442880:79x2x1/768:50 0 0 0 r5[0] false
@@ -21141,7 +21109,6 @@ counters 434 399 1304 221
 case 445
 op twin r1 r8 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 op twin r6 r1 through false rows 2 plane true sub [3, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r1[3] 0 0 0 r6[3] false
 op twin r3 r2 through true rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@69488384:11x81x1/2048:73 0 0 0 r3[1] false
@@ -23988,7 +23955,6 @@ ResourceBarrier r20 0x800 0x0
 counters 505 456 1442 253
 case 519
 op twin r8 r2 through false rows 2 plane false sub [4, 0, 0, 0, 0, 0] colour false
-CopyTextureRegion r8[4] 0 0 0 r2[4] false
 counters 506 456 1442 253
 case 520
 op plane r6 r3
@@ -24033,7 +23999,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN shaders of ours: one did not compile: bad �� bytes �
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=61
 op twin r6 r4 through false rows 3 plane false sub [4, 0, 4, 2, 0, 0] colour false
-CopyTextureRegion r6[4] 0 0 0 r4[4] false
 op twin r5 r8 through false rows 0 plane false sub [0, 0, 0, 2, 0, 0] colour true
 CopyTextureRegion r8[0] 0 0 0 r5[0] false
 counters 508 459 1442 254
@@ -24379,7 +24344,6 @@ CopyTextureRegion r8[0] 0 0 0 r20@158441472:14x98x1/256:1 false
 CopyTextureRegion r8[1] 0 0 0 r20@38565120:2x52x1/1024:2 false
 ResourceBarrier r20 0x800 0x0
 op twin r3 r4 through false rows 2 plane true sub [4, 0, 4, 2, 0, 0] colour false
-CopyTextureRegion r3[4] 0 0 0 r4[4] false
 counters 515 464 1462 256
 case 532
 op twin r8 r3 through true rows 2 plane true sub [0, 3, 2, 1, 0, 0] colour false
@@ -24499,11 +24463,9 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=45
 op twin r1 r7 through false rows 3 plane true sub [2, 0, 1, 0, 0, 0] colour false
-CopyTextureRegion r1[2] 0 0 0 r7[2] false
 op plane r1 r3
 HOST
 op twin r6 r1 through false rows 0 plane true sub [1, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r6[1] 0 0 0 r1[1] false
 counters 522 467 1462 259
 case 540
 op plane r2 r3
@@ -25829,7 +25791,6 @@ HOST
 counters 546 483 1551 265
 case 566
 op twin r3 r3 through false rows 0 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r3[3] false
 op plane r1 r3
 HOST
 HOST
@@ -27127,7 +27088,6 @@ op plane r2 r4
 HOST
 HOST
 op twin r7 r7 through false rows 1 plane true sub [2, 0, 0, 0, 0, 0] colour true
-CopyTextureRegion r7[2] 0 0 0 r7[2] false
 counters 563 503 1643 273
 case 589
 op twin r7 r4 through true rows 0 plane false sub [3, 0, 3, 4, 0, 0] colour true
@@ -27432,7 +27392,6 @@ HOST
 counters 571 517 1651 276
 case 599
 op twin r7 r6 through false rows 1 plane true sub [3, 0, 0, 1, 0, 0] colour true
-CopyTextureRegion r6[3] 0 0 0 r7[3] false
 counters 571 518 1651 277
 case 600
 op plane r6 r1
@@ -27785,7 +27744,6 @@ RSSetScissorRects 0 0 5 172
 DrawInstanced 3 1 0 0
 op twin r2 r1 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op twin r5 r7 through false rows 0 plane false sub [4, 0, 3, 2, 0, 0] colour false
-CopyTextureRegion r5[4] 0 0 0 r7[4] false
 counters 582 519 1675 277
 case 607
 op twin r6 r5 through true rows 3 plane true sub [0, 4, 0, 3, 0, 0] colour false
@@ -31133,7 +31091,6 @@ HOST
 counters 642 587 1855 322
 case 693
 op twin r4 r2 through false rows 0 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r2[3] false
 op twin r4 r2 through false rows 0 plane false sub [1, 0, 4, 2, 0, 0] colour true
 CopyTextureRegion r2[1] 0 0 0 r4[1] false
 op twin r3 r2 through false rows 2 plane true sub [2, 3, 4, 1, 0, 0] colour true
@@ -31261,7 +31218,6 @@ op twin r1 r4 through false rows 2 plane true sub [4, 3, 0, 1, 0, 0] colour fals
 counters 645 591 1860 323
 case 698
 op twin r6 r1 through false rows 1 plane true sub [3, 0, 0, 4294967294, 0, 0] colour true
-CopyTextureRegion r1[3] 0 0 0 r6[3] false
 op twin r6 r2 through true rows 1 plane false sub [3, 2, 0, 4294967295, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@22691072:27x3x1/2048:14 0 0 0 r6[1] false
@@ -33603,7 +33559,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o103 vs 18 1ecbce5c7492f1b4 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 55 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Unspecified error (0x80004005) steps=false format=55
 op twin r1 r7 through false rows 2 plane true sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r7[3] false
 counters 694 641 1994 350
 case 752
 op plane r7 r3
@@ -35300,7 +35255,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o104 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 45 sample 1 0 node 0 flags 0
 op twin r4 r6 through false rows 0 plane false sub [3, 0, 0, 3, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r6[3] false
 op twin r1 r5 through true rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@251218688:65x44x1/256:34 0 0 0 r1[1] false
@@ -35722,7 +35676,6 @@ CreateDescriptorHeap 0 256 1 0
 op twin r3 r6 through true rows 0 plane false sub [4, 0, 3, 3, 0, 0] colour false
 op twin r2 r3 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 op twin r1 r5 through false rows 2 plane false sub [3, 0, 0, 2, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r5[3] false
 counters 727 672 2147 367
 case 792
 op twin r5 r3 through false rows 1 plane false sub [3, 0, 3, 2, 0, 0] colour false
@@ -36921,7 +36874,6 @@ case 813
 op twin r8 r1 through false rows 0 plane false sub [2, 0, 3, 1, 0, 0] colour true
 CopyTextureRegion r1[2] 0 0 0 r8[2] false
 op twin r7 r4 through false rows 2 plane false sub [2, 0, 3, 2, 0, 0] colour false
-CopyTextureRegion r7[2] 0 0 0 r4[2] false
 op plane r5 r3
 HOST
 HOST
@@ -37144,7 +37096,6 @@ WARN shaders of ours: one did not compile: x.hlsl(3,1): error X3000: syntax erro
 
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=45
 op twin r6 r3 through false rows 2 plane true sub [3, 0, 0, 3, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r6[3] false
 op twin r5 r7 through true rows 0 plane false sub [0, 3, 1, 4294967295, 0, 0] colour false
 op plane r8 r4
 HOST
@@ -37340,7 +37291,6 @@ CreateDescriptorHeap 0 256 1 0
 op twin r7 r4 through false rows 2 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r4 r7
 op twin r4 r7 through false rows 1 plane true sub [2, 0, 3, 0, 0, 0] colour true
-CopyTextureRegion r7[2] 0 0 0 r4[2] false
 counters 745 708 2248 387
 case 825
 op twin r5 r1 through true rows 1 plane false sub [0, 1, 1, 2, 0, 0] colour false
@@ -37400,6 +37350,7 @@ ResourceBarrier r20 0x800 0x0
 counters 748 709 2248 388
 case 827
 op twin r7 r4 through false rows 0 plane false sub [2, 2, 2, 4294967294, 0, 0] colour false
+CopyTextureRegion r7[8] 0 0 0 r4[8] false
 op plane r8 r5
 HOST
 HOST
@@ -37513,7 +37464,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op twin r6 r3 through false rows 2 plane true sub [3, 0, 3, 0, 0, 0] colour true
 CopyTextureRegion r3[3] 0 0 0 r6[3] false
 op twin r8 r3 through false rows 0 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r8[3] 0 0 0 r3[3] false
 op plane r1 r3
 HOST
 HOST
@@ -38283,7 +38233,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005) steps=false format=45
 op twin r5 r3 through false rows 0 plane false sub [2, 0, 3, 1, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r3[2] false
 op twin r2 r3 through false rows 1 plane false sub [2, 0, 3, 0, 0, 0] colour true
 CopyTextureRegion r3[2] 0 0 0 r2[2] false
 counters 763 726 2309 396
@@ -39812,7 +39761,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 3 e20b021871089e3b ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 41 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=41
 op twin r5 r1 through false rows 1 plane false sub [3, 0, 3, 1, 0, 0] colour true
-CopyTextureRegion r1[3] 0 0 0 r5[3] false
 op plane r7 r1
 HOST
 HOST
@@ -40779,7 +40727,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op twin r6 r7 through false rows 2 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r6 r7
 op twin r3 r4 through false rows 0 plane false sub [4, 0, 1, 4, 0, 0] colour false
-CopyTextureRegion r3[4] 0 0 0 r4[4] false
 op twin r3 r4 through false rows 1 plane true sub [3, 3, 0, 4, 0, 0] colour true
 op plane r2 r4
 HOST
@@ -41142,7 +41089,6 @@ HOST
 counters 809 784 2492 419
 case 903
 op twin r3 r1 through false rows 2 plane false sub [2, 0, 1, 2, 0, 0] colour true
-CopyTextureRegion r1[2] 0 0 0 r3[2] false
 op twin r5 r8 through false rows 3 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r8 r5
 op twin r6 r7 through false rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
@@ -41525,7 +41471,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN shaders of ours: one did not compile: 
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=61
 op twin r5 r4 through false rows 3 plane true sub [2, 0, 0, 2, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r4[2] false
 counters 818 791 2512 422
 case 912
 op plane r2 r5
@@ -41640,7 +41585,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 2 08395b07b4f14224 ps 40 e1f09e3ce326ad75 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 45 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=45
 op twin r5 r3 through false rows 3 plane true sub [3, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r5[3] false
 op twin r2 r3 through true rows 1 plane true sub [2, 2, 4, 4, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@68667392:85x18x1/1280:41 0 0 0 r3[0] false
@@ -41650,7 +41594,6 @@ ResourceBarrier r20 0x800 0x0
 op plane r3 r6
 HOST
 op twin r4 r2 through false rows 1 plane true sub [2, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r2[2] false
 op plane r2 r7
 HOST
 HOST
@@ -42034,7 +41977,6 @@ case 923
 op twin r5 r4 through false rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r5 r4
 op twin r3 r5 through false rows 3 plane true sub [2, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r3[2] 0 0 0 r5[2] false
 op twin r7 r6 through true rows 3 plane false sub [1, 1, 2, 2, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@216961792:52x3x1/1280:14 0 0 0 r6[0] false
@@ -42388,7 +42330,6 @@ DrawInstanced 3 1 0 0
 counters 835 803 2568 429
 case 928
 op twin r3 r4 through false rows 2 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r4[3] false
 op twin r1 r6 through false rows 0 plane false sub [1, 3, 2, 3, 0, 0] colour true
 CopyTextureRegion r6[5] 0 0 0 r1[5] false
 CopyTextureRegion r6[7] 0 0 0 r1[7] false
@@ -43183,7 +43124,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op twin r3 r4 through false rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r3 r4
 op twin r3 r6 through false rows 0 plane true sub [4, 0, 3, 1, 0, 0] colour true
-CopyTextureRegion r6[4] 0 0 0 r3[4] false
 counters 839 813 2636 434
 case 940
 op plane r3 r4
@@ -43395,7 +43335,6 @@ case 946
 op twin r7 r2 through false rows 3 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r2 r7
 op twin r7 r5 through false rows 0 plane true sub [3, 0, 1, 0, 0, 0] colour false
-CopyTextureRegion r7[3] 0 0 0 r5[3] false
 counters 848 821 2642 437
 case 947
 op plane r2 r4
@@ -44435,11 +44374,9 @@ WARN shaders of ours: one did not compile: warn
 	 
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Not enough memory resources are available to complete this operation. (0x8007000E) steps=false format=41
 op twin r1 r8 through false rows 2 plane false sub [2, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r1[2] 0 0 0 r8[2] false
 counters 867 839 2698 442
 case 970
 op twin r8 r4 through false rows 1 plane true sub [2, 0, 3, 4, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r4[2] false
 op plane r3 r8
 HOST
 HOST
@@ -45487,7 +45424,6 @@ CopyResource r6 r8
 op twin r8 r2 through false rows 0 plane true sub [1, 0, 2, 2, 0, 0] colour true
 CopyTextureRegion r2[1] 0 0 0 r8[1] false
 op twin r5 r2 through false rows 0 plane true sub [4, 0, 3, 2, 0, 0] colour true
-CopyTextureRegion r2[4] 0 0 0 r5[4] false
 counters 890 860 2753 451
 case 993
 op twin r8 r4 through false rows 0 plane true sub [2, 3, 2, 3, 0, 0] colour true
@@ -45628,7 +45564,6 @@ RSSetViewports 0.0 0.0 4113.0 1629.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 4113 1629
 DrawInstanced 3 1 0 0
 op twin r1 r7 through false rows 0 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r7[3] false
 op twin r7 r5 through false rows 3 plane false sub [2, 3, 1, 3, 0, 0] colour true
 counters 893 864 2761 454
 case 996
@@ -45886,7 +45821,6 @@ RSSetViewports 0.0 0.0 63.0 221.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 63 221
 DrawInstanced 3 1 0 0
 op twin r5 r1 through false rows 2 plane true sub [2, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r1[2] false
 op twin r7 r1 through false rows 3 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r1 r7
 op twin r8 r4 through true rows 2 plane false sub [1, 0, 2, 0, 0, 0] colour false
@@ -46979,7 +46913,6 @@ RSSetViewports 0.0 0.0 392.0 108.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 392 108
 DrawInstanced 3 1 0 0
 op twin r6 r6 through false rows 2 plane false sub [3, 0, 0, 0, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r6[3] false
 op plane r6 r1
 HOST
 HOST
@@ -47473,7 +47406,6 @@ ResourceBarrier r20 0x800 0x0
 counters 929 912 2863 476
 case 1040
 op twin r6 r5 through false rows 3 plane true sub [1, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r6[1] 0 0 0 r5[1] false
 op plane r6 r1
 HOST
 HOST
@@ -48023,7 +47955,6 @@ CopyTextureRegion r2[2] 0 0 0 r4[2] false
 counters 938 920 2898 482
 case 1049
 op twin r3 r8 through false rows 1 plane false sub [3, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r8[3] false
 op plane r4 r8
 HOST
 HOST
@@ -48310,7 +48241,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op plane r3 r7
 HOST
 op twin r7 r2 through false rows 1 plane true sub [1, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r7[1] 0 0 0 r2[1] false
 counters 944 926 2910 484
 case 1057
 op twin r7 r2 through false rows 2 plane true sub [0, 0, 2, 2, 0, 0] colour true
@@ -50292,7 +50222,6 @@ CopyTextureRegion r6[1] 0 0 0 r20@67646720:76x54x1/512:20 false
 CopyTextureRegion r6[2] 0 0 0 r20@76821504:6x70x1/3072:3 false
 ResourceBarrier r20 0x800 0x0
 op twin r4 r2 through false rows 3 plane false sub [2, 0, 0, 0, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r2[2] false
 counters 979 965 3034 500
 case 1098
 op plane r3 r7
@@ -50639,7 +50568,6 @@ CopyTextureRegion r3[1] 0 0 0 r2[1] false
 counters 981 967 3066 500
 case 1100
 op twin r7 r6 through false rows 0 plane true sub [3, 0, 0, 2, 0, 0] colour true
-CopyTextureRegion r6[3] 0 0 0 r7[3] false
 op plane r8 r1
 HOST
 HOST
@@ -50980,7 +50908,6 @@ D3DCompile 169 af3d162b89d8d11a larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=true format=45
 op twin r3 r3 through false rows 0 plane true sub [2, 0, 0, 2, 0, 0] colour true
-CopyTextureRegion r3[2] 0 0 0 r3[2] false
 counters 986 977 3086 507
 case 1109
 op twin r2 r6 through true rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
@@ -51389,7 +51316,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o104 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 40 sample 1 0 node 0 flags 0
 op twin r3 r6 through false rows 2 plane true sub [3, 0, 2, 0, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r6[3] false
 counters 995 981 3115 508
 case 1115
 op plane r7 r2
@@ -51422,7 +51348,6 @@ ResourceBarrier r20 0x800 0x0
 counters 998 982 3115 508
 case 1118
 op twin r4 r2 through false rows 3 plane false sub [2, 0, 2, 2, 0, 0] colour true
-CopyTextureRegion r2[2] 0 0 0 r4[2] false
 counters 998 983 3115 508
 case 1119
 op twin r7 r2 through true rows 0 plane false sub [0, 4, 0, 2, 0, 0] colour false
@@ -52142,7 +52067,6 @@ op twin r3 r5 through false rows 2 plane true sub [1, 1, 2, 3, 0, 0] colour true
 op plane r5 r2
 HOST
 op twin r6 r4 through false rows 2 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r4[3] false
 op plane r7 r8
 HOST
 counters 1011 998 3164 515
@@ -52463,7 +52387,6 @@ CopyTextureRegion r3[2] 0 0 0 r20@183536384:89x83x1/2816:17 false
 CopyTextureRegion r3[3] 0 0 0 r20@86317824:16x88x1/1536:29 false
 ResourceBarrier r20 0x800 0x0
 op twin r5 r8 through false rows 2 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r5[3] 0 0 0 r8[3] false
 op plane r1 r7
 HOST
 counters 1024 1007 3170 521
@@ -52498,7 +52421,6 @@ CopyResource r5 r3
 counters 1025 1008 3170 522
 case 1147
 op twin r7 r4 through false rows 1 plane true sub [3, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r7[3] 0 0 0 r4[3] false
 op plane r3 r3
 HOST
 HOST
@@ -53943,7 +53865,6 @@ op twin r2 r5 through false rows 0 plane false sub [0, 0, 2, 4, 0, 0] colour fal
 CopyTextureRegion r2[0] 0 0 0 r5[0] false
 op twin r3 r7 through true rows 0 plane false sub [0, 3, 2, 3, 0, 0] colour false
 op twin r5 r4 through false rows 3 plane false sub [4, 0, 0, 3, 0, 0] colour false
-CopyTextureRegion r5[4] 0 0 0 r4[4] false
 op plane r7 r3
 HOST
 HOST
@@ -54328,7 +54249,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=41
 op twin r4 r2 through false rows 2 plane false sub [4, 0, 0, 3, 0, 0] colour false
-CopyTextureRegion r4[4] 0 0 0 r2[4] false
 counters 1062 1039 3281 537
 case 1188
 op plane r8 r4
@@ -55839,7 +55759,6 @@ CopyTextureRegion r3[0] 0 0 0 r20@112490752:25x53x1/1280:33 false
 CopyTextureRegion r3[1] 0 0 0 r20@46360832:32x80x1/768:81 false
 ResourceBarrier r20 0x800 0x0
 op twin r6 r3 through false rows 0 plane false sub [4, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r6[4] 0 0 0 r3[4] false
 counters 1083 1074 3371 557
 case 1221
 op twin r6 r5 through false rows 0 plane false sub [4, 3, 4, 3, 0, 0] colour true
@@ -56161,7 +56080,6 @@ ResourceBarrier r20 0x800 0x0
 op twin r8 r7 through false rows 0 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r8 r7
 op twin r8 r6 through false rows 2 plane true sub [2, 0, 0, 0, 0, 0] colour true
-CopyTextureRegion r6[2] 0 0 0 r8[2] false
 counters 1089 1082 3388 561
 case 1229
 op plane r2 r7
@@ -56238,7 +56156,6 @@ RSSetScissorRects 0 0 971 790
 DrawInstanced 3 1 0 0
 op twin r3 r6 through false rows 2 plane true sub [2, 4, 2, 3, 0, 0] colour false
 op twin r2 r2 through false rows 1 plane true sub [2, 0, 4, 4, 0, 0] colour false
-CopyTextureRegion r2[2] 0 0 0 r2[2] false
 counters 1092 1085 3391 563
 case 1231
 op twin r8 r1 through true rows 3 plane false sub [4, 0, 4, 1, 0, 0] colour false
@@ -56639,7 +56556,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=61
 op twin r8 r2 through false rows 1 plane false sub [3, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r8[3] 0 0 0 r2[3] false
 op plane r4 r1
 HOST
 HOST
@@ -56808,7 +56724,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 counters 1102 1103 3429 573
 case 1243
 op twin r3 r1 through false rows 1 plane false sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r1[3] false
 op plane r2 r3
 HOST
 HOST
@@ -56931,7 +56846,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Not enough memory resources are available to complete this operation. (0x8007000E) steps=false format=40
 op twin r2 r6 through false rows 1 plane false sub [3, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r2[3] 0 0 0 r6[3] false
 op twin r3 r7 through false rows 1 plane true sub [3, 4, 4, 0, 0, 0] colour true
 op plane r1 r1
 HOST
@@ -57413,7 +57327,6 @@ op twin r1 r1 through true rows 0 plane true sub [0, 0, 3, 3, 0, 0] colour false
 counters 1120 1112 3463 576
 case 1255
 op twin r3 r5 through false rows 1 plane true sub [3, 0, 0, 0, 0, 0] colour true
-CopyTextureRegion r5[3] 0 0 0 r3[3] false
 op twin r3 r7 through true rows 2 plane false sub [3, 2, 1, 4294967295, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@35460864:26x89x1/1024:23 0 0 0 r7[0] false
@@ -57431,7 +57344,6 @@ CopyTextureRegion r6[0] 0 0 0 r20@211723520:50x88x1/2816:34 false
 CopyTextureRegion r6[1] 0 0 0 r20@252749568:74x43x1/1792:33 false
 ResourceBarrier r20 0x800 0x0
 op twin r4 r8 through false rows 2 plane true sub [4, 0, 1, 3, 0, 0] colour false
-CopyTextureRegion r4[4] 0 0 0 r8[4] false
 op twin r2 r4 through false rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r4 r2
 op twin r2 r5 through false rows 2 plane true sub [2, 4, 1, 1, 0, 0] colour true
@@ -58735,7 +58647,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005) steps=false format=45
 op twin r5 r5 through false rows 0 plane true sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r5[3] 0 0 0 r5[3] false
 op plane r4 r1
 HOST
 HOST
@@ -58796,7 +58707,6 @@ RSSetViewports 0.0 0.0 106.0 2235.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 106 2235
 DrawInstanced 3 1 0 0
 op twin r6 r6 through false rows 3 plane false sub [3, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r6[3] false
 op twin r7 r1 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op twin r8 r2 through false rows 3 plane false sub [2, 0, 0, 1, 0, 0] colour false
 CopyTextureRegion r8[2] 0 0 0 r2[2] false
@@ -58828,7 +58738,6 @@ counters 1147 1138 3558 592
 case 1279
 op twin r8 r6 through true rows 0 plane false sub [3, 0, 1, 2, 0, 0] colour false
 op twin r4 r5 through false rows 0 plane false sub [3, 0, 3, 0, 0, 0] colour true
-CopyTextureRegion r5[3] 0 0 0 r4[3] false
 op plane r2 r7
 HOST
 HOST
@@ -59318,7 +59227,6 @@ RSSetViewports 0.0 0.0 2678.0 3398.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 2678 3398
 DrawInstanced 3 1 0 0
 op twin r8 r2 through false rows 1 plane false sub [3, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r2[3] 0 0 0 r8[3] false
 counters 1165 1153 3577 599
 case 1293
 op twin r5 r5 through false rows 0 plane true sub [0, 4, 2, 1, 0, 0] colour false
@@ -60256,7 +60164,6 @@ ResourceBarrier r20 0x800 0x0
 counters 1183 1175 3615 611
 case 1318
 op twin r1 r2 through false rows 1 plane true sub [2, 0, 3, 2, 0, 0] colour false
-CopyTextureRegion r1[2] 0 0 0 r2[2] false
 op twin r5 r6 through false rows 1 plane true sub [2, 0, 0, 4, 0, 0] colour false
 CopyTextureRegion r5[2] 0 0 0 r6[2] false
 op plane r7 r5
@@ -60273,7 +60180,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 19 ee1e3c7e1bf1cd3b ps 40 e1f09e3ce326ad75 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 53 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=53
 op twin r8 r3 through false rows 1 plane true sub [2, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r3[2] false
 op plane r6 r2
 HOST
 HOST
@@ -60368,7 +60274,6 @@ counters 1189 1180 3615 613
 case 1324
 op twin r6 r6 through true rows 0 plane false sub [3, 0, 2, 2, 0, 0] colour true
 op twin r2 r7 through false rows 2 plane true sub [3, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r2[3] 0 0 0 r7[3] false
 op plane r6 r1
 HOST
 HOST
@@ -60431,7 +60336,6 @@ op twin r6 r3 through false rows 2 plane true sub [1, 2, 1, 2, 0, 0] colour fals
 counters 1193 1183 3615 614
 case 1327
 op twin r5 r5 through false rows 0 plane true sub [4, 0, 0, 1, 0, 0] colour true
-CopyTextureRegion r5[4] 0 0 0 r5[4] false
 op twin r2 r8 through true rows 0 plane false sub [1, 2, 2, 2, 0, 0] colour false
 op twin r1 r8 through true rows 0 plane false sub [2, 2, 3, 4, 0, 0] colour false
 counters 1195 1184 3615 615
@@ -60640,7 +60544,6 @@ ResourceBarrier r20 0x800 0x0
 counters 1200 1191 3623 617
 case 1334
 op twin r3 r5 through false rows 1 plane false sub [2, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r5[2] 0 0 0 r3[2] false
 op plane r4 r4
 HOST
 HOST
@@ -60875,11 +60778,9 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=false format=53
 op twin r6 r4 through false rows 2 plane true sub [1, 0, 3, 2, 0, 0] colour false
-CopyTextureRegion r6[1] 0 0 0 r4[1] false
 counters 1205 1196 3640 620
 case 1340
 op twin r5 r2 through false rows 1 plane true sub [3, 0, 2, 1, 0, 0] colour true
-CopyTextureRegion r2[3] 0 0 0 r5[3] false
 op twin r1 r7 through false rows 0 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r1 r7
 op twin r1 r6 through false rows 3 plane true sub [4, 4, 2, 3, 0, 0] colour false
@@ -61580,7 +61481,6 @@ RSSetViewports 0.0 0.0 2432.0 877.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 2432 877
 DrawInstanced 3 1 0 0
 op twin r2 r8 through false rows 1 plane true sub [1, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r2[1] 0 0 0 r8[1] false
 op twin r5 r8 through false rows 2 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
 CopyResource r5 r8
 counters 1217 1207 3690 626
@@ -61597,7 +61497,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=false format=61
 op twin r6 r4 through false rows 1 plane true sub [3, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r4[3] 0 0 0 r6[3] false
 op plane r8 r6
 HOST
 op plane r7 r2
@@ -61895,7 +61794,6 @@ DrawInstanced 3 1 0 0
 counters 1228 1219 3699 633
 case 1363
 op twin r4 r1 through false rows 2 plane true sub [1, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r4[1] 0 0 0 r1[1] false
 op twin r7 r3 through true rows 0 plane true sub [3, 3, 1, 4, 0, 0] colour false
 op plane r4 r3
 HOST
@@ -62514,7 +62412,6 @@ HOST
 counters 1236 1228 3735 637
 case 1376
 op twin r3 r8 through false rows 1 plane false sub [2, 0, 3, 1, 0, 0] colour true
-CopyTextureRegion r8[2] 0 0 0 r3[2] false
 op twin r3 r2 through true rows 1 plane true sub [1, 3, 4, 4294967294, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@133090048:52x17x1/1536:81 0 0 0 r2[0] false
@@ -62805,7 +62702,6 @@ RSSetViewports 0.0 0.0 756.0 871.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 756 871
 DrawInstanced 3 1 0 0
 op twin r4 r5 through false rows 3 plane false sub [4, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r4[4] 0 0 0 r5[4] false
 op plane r4 r1
 HOST
 HOST
@@ -63018,7 +62914,6 @@ CopyTextureRegion r3[0] 0 0 0 r6[0] false
 counters 1241 1233 3775 639
 case 1384
 op twin r7 r2 through false rows 0 plane false sub [1, 0, 0, 2, 0, 0] colour false
-CopyTextureRegion r7[1] 0 0 0 r2[1] false
 op plane r2 r3
 HOST
 HOST
@@ -63962,7 +63857,6 @@ HOST
 CreateDescriptorHeap 0 256 1 0
 op twin r2 r1 through false rows 1 plane false sub [3, 2, 1, 2, 0, 0] colour false
 op twin r5 r3 through false rows 3 plane false sub [2, 0, 1, 3, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r3[2] false
 op twin r6 r6 through true rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@154161152:70x82x1/1536:41 0 0 0 r6[0] false
@@ -63972,7 +63866,6 @@ ResourceBarrier r20 0x800 0x0
 counters 1263 1246 3836 649
 case 1401
 op twin r2 r4 through false rows 3 plane true sub [3, 0, 2, 0, 0, 0] colour false
-CopyTextureRegion r2[3] 0 0 0 r4[3] false
 op twin r5 r3 through true rows 3 plane true sub [3, 2, 4, 2, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@36840960:2x98x1/1280:74 0 0 0 r3[0] false
@@ -64216,7 +64109,6 @@ WARN shaders of ours: one did not compile: warn
 	 
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=45
 op twin r1 r5 through false rows 0 plane true sub [3, 0, 2, 0, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r5[3] false
 op twin r4 r6 through false rows 2 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r6 r4
 counters 1272 1253 3844 653
@@ -64353,7 +64245,6 @@ D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=false format=40
 op twin r7 r5 through true rows 0 plane true sub [2, 0, 1, 2, 0, 0] colour false
 op twin r1 r8 through false rows 3 plane false sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r1[3] 0 0 0 r8[3] false
 op twin r5 r2 through false rows 3 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r2 r5
 op plane r8 r7
@@ -66134,7 +66025,6 @@ op twin r1 r5 through true rows 0 plane true sub [1, 0, 3, 1, 0, 0] colour false
 counters 1301 1276 3999 663
 case 1437
 op twin r8 r6 through false rows 0 plane false sub [2, 0, 0, 1, 0, 0] colour true
-CopyTextureRegion r6[2] 0 0 0 r8[2] false
 op plane r6 r4
 HOST
 HOST
@@ -66153,7 +66043,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r2[1] 0 0 0 r20@184571392:21x97x1/3072:40 false
 ResourceBarrier r20 0x800 0x0
 op twin r3 r4 through false rows 3 plane true sub [4, 0, 4, 1, 0, 0] colour false
-CopyTextureRegion r3[4] 0 0 0 r4[4] false
 counters 1303 1278 3999 663
 case 1438
 op plane r8 r8
@@ -66322,7 +66211,6 @@ ResourceBarrier r20 0x800 0x0
 op twin r6 r4 through false rows 0 plane true sub [0, 1, 0, 4294967293, 0, 0] colour true
 CopyTextureRegion r4[0] 0 0 0 r6[0] false
 op twin r1 r5 through false rows 3 plane false sub [4, 0, 4, 0, 0, 0] colour true
-CopyTextureRegion r5[4] 0 0 0 r1[4] false
 op plane r8 r5
 HOST
 counters 1304 1283 4011 666
@@ -66676,7 +66564,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=false format=45
 op twin r7 r5 through false rows 0 plane false sub [2, 0, 3, 0, 0, 0] colour true
-CopyTextureRegion r5[2] 0 0 0 r7[2] false
 op plane r3 r8
 HOST
 HOST
@@ -66807,7 +66694,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 53 sample 1 0 node 0 flags 0
 op twin r1 r3 through false rows 3 plane false sub [1, 0, 0, 2, 0, 0] colour true
-CopyTextureRegion r3[1] 0 0 0 r1[1] false
 op twin r4 r8 through true rows 1 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@214616832:12x55x1/2816:69 0 0 0 r4[1] false
@@ -66815,7 +66701,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r8[0] 0 0 0 r20@214616832:12x55x1/2816:69 false
 ResourceBarrier r20 0x800 0x0
 op twin r6 r4 through false rows 3 plane true sub [1, 0, 1, 1, 0, 0] colour true
-CopyTextureRegion r4[1] 0 0 0 r6[1] false
 op plane r3 r6
 HOST
 HOST
@@ -67206,7 +67091,6 @@ CopyTextureRegion r8[0] 0 0 0 r20@26380800:99x93x1/0:7 false
 CopyTextureRegion r8[1] 0 0 0 r20@180830976:9x29x1/512:87 false
 ResourceBarrier r20 0x800 0x0
 op twin r6 r3 through false rows 2 plane true sub [4, 0, 4, 2, 0, 0] colour true
-CopyTextureRegion r3[4] 0 0 0 r6[4] false
 op plane r6 r5
 HOST
 HOST
@@ -67261,7 +67145,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r1[0] 0 0 0 r20@173109504:90x83x1/1792:86 false
 ResourceBarrier r20 0x800 0x0
 op twin r7 r4 through false rows 1 plane true sub [3, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r7[3] 0 0 0 r4[3] false
 op plane r4 r8
 HOST
 HOST
@@ -67452,7 +67335,6 @@ RSSetViewports 0.0 0.0 540.0 405.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 540 405
 DrawInstanced 3 1 0 0
 op twin r5 r8 through false rows 3 plane true sub [4, 0, 2, 3, 0, 0] colour false
-CopyTextureRegion r5[4] 0 0 0 r8[4] false
 op twin r2 r3 through true rows 1 plane true sub [3, 0, 0, 1, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@232436736:55x50x1/768:18 0 0 0 r2[1] false
@@ -67733,6 +67615,12 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005) steps=false format=20
 op twin r8 r4 through false rows 0 plane false sub [0, 2, 1, 4294967295, 0, 0] colour true
+CopyTextureRegion r4[2] 0 0 0 r8[2] false
+CopyTextureRegion r4[3] 0 0 0 r8[3] false
+CopyTextureRegion r4[4] 0 0 0 r8[4] false
+CopyTextureRegion r4[5] 0 0 0 r8[5] false
+CopyTextureRegion r4[6] 0 0 0 r8[6] false
+CopyTextureRegion r4[7] 0 0 0 r8[7] false
 counters 1324 1319 4102 681
 case 1468
 op plane r8 r3
@@ -70516,7 +70404,6 @@ op twin r3 r1 through false rows 3 plane true sub [4, 4, 4, 1, 0, 0] colour true
 op twin r5 r6 through false rows 1 plane true sub [1, 0, 3, 2, 0, 0] colour true
 CopyTextureRegion r6[1] 0 0 0 r5[1] false
 op twin r5 r3 through false rows 2 plane true sub [3, 0, 2, 4, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r5[3] false
 op plane r6 r5
 HOST
 HOST
@@ -71035,7 +70922,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=53
 op twin r6 r7 through false rows 0 plane false sub [3, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r7[3] false
 counters 1375 1364 4334 707
 case 1522
 op twin r3 r5 through true rows 2 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
@@ -71109,7 +70995,6 @@ ResourceBarrier r20 0x400 0x800
 CopyTextureRegion r8[1] 0 0 0 r20@71929344:8x27x1/2304:40 false
 ResourceBarrier r20 0x800 0x0
 op twin r7 r8 through false rows 1 plane true sub [1, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r7[1] 0 0 0 r8[1] false
 op twin r5 r4 through true rows 2 plane true sub [1, 0, 2, 1, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@30138112:93x25x1/0:86 0 0 0 r5[2] false
@@ -72703,7 +72588,6 @@ op twin r3 r4 through true rows 0 plane false sub [2, 0, 3, 2, 0, 0] colour fals
 counters 1410 1384 4446 714
 case 1558
 op twin r7 r3 through false rows 3 plane false sub [4, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r7[4] 0 0 0 r3[4] false
 counters 1411 1384 4446 714
 case 1559
 op plane r7 r8
@@ -73195,7 +73079,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 counters 1416 1394 4471 717
 case 1569
 op twin r5 r5 through false rows 0 plane false sub [4, 0, 2, 4, 0, 0] colour true
-CopyTextureRegion r5[4] 0 0 0 r5[4] false
 op plane r8 r6
 HOST
 HOST
@@ -74322,7 +74205,6 @@ RSSetScissorRects 0 0 425 90
 DrawInstanced 3 1 0 0
 op twin r1 r6 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 op twin r6 r2 through false rows 2 plane false sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r2[3] false
 op plane r7 r6
 HOST
 SetDescriptorHeaps 1 o101
@@ -76716,7 +76598,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The operation completed successfully. (0x00000000) steps=true format=41
 op twin r8 r6 through false rows 2 plane true sub [2, 0, 0, 2, 0, 0] colour true
-CopyTextureRegion r6[2] 0 0 0 r8[2] false
 op plane r4 r1
 HOST
 HOST
@@ -76929,7 +76810,6 @@ HOST
 op plane r1 r1
 HOST
 op twin r1 r3 through false rows 2 plane false sub [3, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r1[3] false
 op twin r6 r8 through false rows 2 plane false sub [0, 0, 1, 0, 0, 0] colour false
 CopyTextureRegion r6[0] 0 0 0 r8[0] false
 op plane r2 r7
@@ -77007,7 +76887,6 @@ WARN depth planes: no pipeline to draw one from its twin; such planes stay as th
 op plane r4 r2
 HOST
 op twin r2 r3 through false rows 3 plane true sub [3, 0, 2, 2, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r2[3] false
 op plane r7 r6
 HOST
 op twin r1 r3 through true rows 0 plane false sub [1, 0, 1, 2, 0, 0] colour false
@@ -77237,7 +77116,6 @@ RSSetViewports 0.0 0.0 124.0 179.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 124 179
 DrawInstanced 3 1 0 0
 op twin r3 r8 through false rows 0 plane false sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r8[3] false
 op plane r3 r1
 HOST
 HOST
@@ -78461,7 +78339,6 @@ case 1663
 op twin r2 r7 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op twin r8 r1 through false rows 3 plane true sub [2, 1, 0, 3, 0, 0] colour false
 op twin r7 r6 through false rows 0 plane false sub [2, 0, 2, 2, 0, 0] colour true
-CopyTextureRegion r6[2] 0 0 0 r7[2] false
 counters 1488 1469 4826 748
 case 1664
 op twin r5 r4 through true rows 2 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
@@ -78636,7 +78513,6 @@ CopyTextureRegion r5[4] 0 0 0 r20@264100096:68x8x1/2816:60 false
 CopyTextureRegion r5[5] 0 0 0 r20@60393216:57x49x1/3840:66 false
 ResourceBarrier r20 0x800 0x0
 op twin r1 r8 through false rows 0 plane true sub [4, 0, 2, 4, 0, 0] colour true
-CopyTextureRegion r8[4] 0 0 0 r1[4] false
 op plane r2 r8
 HOST
 HOST
@@ -78876,7 +78752,6 @@ op twin r1 r2 through false rows 0 plane false sub [4, 2, 1, 4294967293, 0, 0] c
 counters 1492 1475 4858 750
 case 1671
 op twin r4 r3 through false rows 0 plane true sub [1, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r4[1] 0 0 0 r3[1] false
 op plane r5 r3
 HOST
 HOST
@@ -79052,7 +78927,6 @@ op twin r1 r7 through false rows 1 plane false sub [0, 4, 3, 4294967293, 0, 0] c
 counters 1495 1478 4866 750
 case 1675
 op twin r8 r7 through false rows 0 plane true sub [3, 0, 3, 0, 0, 0] colour true
-CopyTextureRegion r7[3] 0 0 0 r8[3] false
 op plane r5 r7
 HOST
 HOST
@@ -81120,7 +80994,6 @@ WARN shaders of ours: one did not compile: warn
 	 
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Unspecified error (0x80004005) steps=false format=55
 op twin r8 r6 through false rows 1 plane false sub [2, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r6[2] false
 counters 1528 1518 4998 768
 case 1714
 op twin r5 r6 through true rows 0 plane false sub [3, 0, 1, 1, 0, 0] colour false
@@ -81150,7 +81023,6 @@ CopyTextureRegion r4[2] 0 0 0 r20@264078336:83x24x1/768:78 false
 CopyTextureRegion r4[3] 0 0 0 r20@20310784:82x5x1/1792:69 false
 ResourceBarrier r20 0x800 0x0
 op twin r1 r1 through false rows 0 plane true sub [4, 0, 4, 3, 0, 0] colour true
-CopyTextureRegion r1[4] 0 0 0 r1[4] false
 counters 1530 1520 4998 770
 case 1715
 op twin r1 r2 through true rows 2 plane false sub [2, 3, 2, 2, 0, 0] colour true
@@ -82314,7 +82186,6 @@ RSSetViewports 0.0 0.0 618.0 2102.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 618 2102
 DrawInstanced 3 1 0 0
 op twin r6 r3 through false rows 0 plane false sub [3, 0, 3, 0, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r3[3] false
 counters 1556 1540 5075 780
 case 1737
 op plane r2 r1
@@ -82387,7 +82258,6 @@ RSSetViewports 0.0 0.0 286.0 676.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 286 676
 DrawInstanced 3 1 0 0
 op twin r5 r1 through false rows 1 plane false sub [2, 0, 1, 0, 0, 0] colour false
-CopyTextureRegion r5[2] 0 0 0 r1[2] false
 op plane r8 r6
 HOST
 HOST
@@ -82688,7 +82558,6 @@ op twin r6 r1 through false rows 1 plane false sub [1, 4, 4, 4294967295, 0, 0] c
 op twin r1 r6 through false rows 2 plane true sub [0, 0, 0, 0, 0, 0] colour true
 CopyTextureRegion r6[0] 0 0 0 r1[0] false
 op twin r1 r2 through false rows 3 plane false sub [2, 0, 3, 1, 0, 0] colour true
-CopyTextureRegion r2[2] 0 0 0 r1[2] false
 op twin r2 r5 through true rows 3 plane false sub [0, 0, 1, 0, 0, 0] colour false
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@27369984:14x13x1/2304:1 0 0 0 r5[0] false
@@ -83179,7 +83048,6 @@ DrawInstanced 3 1 0 0
 counters 1575 1551 5125 785
 case 1755
 op twin r6 r8 through false rows 1 plane false sub [1, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r6[1] 0 0 0 r8[1] false
 counters 1576 1551 5125 785
 case 1756
 op twin r2 r6 through false rows 2 plane false sub [3, 1, 0, 3, 0, 0] colour false
@@ -84043,7 +83911,6 @@ RSSetViewports 0.0 0.0 1086.0 1224.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 1086 1224
 DrawInstanced 3 1 0 0
 op twin r8 r5 through false rows 2 plane true sub [2, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r5[2] false
 op plane r8 r6
 HOST
 HOST
@@ -85303,7 +85170,6 @@ case 1798
 op twin r4 r4 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op twin r2 r1 through true rows 0 plane false sub [1, 3, 2, 4294967294, 0, 0] colour false
 op twin r5 r3 through false rows 2 plane false sub [2, 0, 3, 2, 0, 0] colour true
-CopyTextureRegion r3[2] 0 0 0 r5[2] false
 op plane r4 r3
 HOST
 HOST
@@ -86232,7 +86098,6 @@ ResourceBarrier r20 0x800 0x0
 counters 1632 1600 5330 810
 case 1815
 op twin r4 r1 through false rows 0 plane true sub [2, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r4[2] 0 0 0 r1[2] false
 op twin r5 r7 through true rows 3 plane false sub [4294967295, 0, 0, 0, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@58652672:96x5x1/1792:5 0 0 0 r5[3] false
@@ -86259,7 +86124,6 @@ HOST
 counters 1634 1601 5330 810
 case 1816
 op twin r7 r3 through false rows 3 plane false sub [3, 0, 2, 0, 0, 0] colour true
-CopyTextureRegion r3[3] 0 0 0 r7[3] false
 op plane r6 r1
 HOST
 HOST
@@ -86355,7 +86219,6 @@ op twin r3 r8 through true rows 0 plane true sub [4294967295, 0, 0, 0, 0, 0] col
 op twin r8 r6 through false rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r6 r8
 op twin r3 r4 through false rows 3 plane false sub [4, 0, 1, 3, 0, 0] colour false
-CopyTextureRegion r3[4] 0 0 0 r4[4] false
 op plane r2 r7
 HOST
 HOST
@@ -86888,7 +86751,6 @@ CreateGraphicsPipelineState o102 vs 1 af63bc4c8601b62c ps 40 e1f09e3ce326ad75 ma
 op twin r7 r1 through false rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 CopyResource r1 r7
 op twin r5 r5 through false rows 2 plane false sub [3, 0, 2, 2, 0, 0] colour true
-CopyTextureRegion r5[3] 0 0 0 r5[3] false
 op plane r2 r8
 HOST
 HOST
@@ -88328,7 +88190,6 @@ CopyTextureRegion r6[4] 0 0 0 r20@16662528:48x12x1/3840:17 false
 CopyTextureRegion r6[5] 0 0 0 r20@73715712:6x57x1/2048:48 false
 ResourceBarrier r20 0x800 0x0
 op twin r5 r1 through false rows 2 plane true sub [4, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r5[4] 0 0 0 r1[4] false
 op twin r6 r6 through true rows 2 plane true sub [4294967295, 0, 0, 0, 0, 0] colour true
 ResourceBarrier r20 0x0 0x400
 CopyTextureRegion r20@12299264:76x84x1/256:89 0 0 0 r6[2] false
@@ -88338,7 +88199,6 @@ CopyTextureRegion r6[0] 0 0 0 r20@12299264:76x84x1/256:89 false
 CopyTextureRegion r6[1] 0 0 0 r20@165736960:92x90x1/2816:67 false
 ResourceBarrier r20 0x800 0x0
 op twin r1 r7 through false rows 1 plane false sub [4, 0, 1, 2, 0, 0] colour false
-CopyTextureRegion r1[4] 0 0 0 r7[4] false
 counters 1679 1641 5437 824
 case 1864
 op plane r7 r6
@@ -88665,7 +88525,6 @@ RSSetViewports 0.0 0.0 558.0 1024.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 558 1024
 DrawInstanced 3 1 0 0
 op twin r6 r3 through false rows 3 plane true sub [4, 0, 3, 3, 0, 0] colour false
-CopyTextureRegion r6[4] 0 0 0 r3[4] false
 op plane r4 r3
 HOST
 HOST
@@ -89479,7 +89338,6 @@ HOST
 op plane r2 r7
 HOST
 op twin r8 r6 through false rows 0 plane false sub [2, 0, 3, 1, 0, 0] colour false
-CopyTextureRegion r8[2] 0 0 0 r6[2] false
 counters 1700 1656 5514 830
 case 1886
 op plane r8 r3
@@ -89920,7 +89778,6 @@ ResourceBarrier r20 0x800 0x0
 counters 1708 1664 5540 834
 case 1894
 op twin r6 r4 through false rows 2 plane true sub [1, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r6[1] 0 0 0 r4[1] false
 op plane r1 r3
 HOST
 HOST
@@ -90203,7 +90060,6 @@ counters 1717 1668 5555 837
 case 1901
 op twin r8 r4 through true rows 0 plane false sub [4294967295, 0, 0, 0, 0, 0] colour false
 op twin r5 r6 through false rows 1 plane false sub [4, 0, 3, 4294967295, 0, 0] colour false
-CopyTextureRegion r5[4] 0 0 0 r6[4] false
 op twin r8 r4 through false rows 2 plane true sub [2, 0, 3, 2, 0, 0] colour false
 CopyTextureRegion r8[2] 0 0 0 r4[2] false
 counters 1720 1668 5555 837
@@ -90860,7 +90716,6 @@ D3DCompile 141 cd7a75c50c40c3b2 larp plane ps_5_1 0 0 errors true
 root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 12 36e81a6e43cbca65 ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 41 sample 1 0 node 0 flags 0
 op twin r4 r6 through false rows 1 plane false sub [3, 0, 2, 0, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r6[3] false
 op twin r6 r8 through false rows 1 plane true sub [2, 0, 3, 0, 0, 0] colour false
 CopyTextureRegion r6[2] 0 0 0 r8[2] false
 counters 1725 1672 5616 839
@@ -91078,7 +90933,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 13 82bf5598f2891e84 ps 1 af63bc4c8601b62c mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 20 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=Unspecified error (0x80004005) steps=false format=20
 op twin r4 r8 through false rows 2 plane false sub [3, 0, 1, 1, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r8[3] false
 counters 1730 1672 5634 839
 case 1909
 op twin r8 r3 through false rows 3 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
@@ -91164,7 +91018,6 @@ RSSetViewports 0.0 0.0 523.0 10.0 0.0 1.0 of 1
 RSSetScissorRects 0 0 523 10
 DrawInstanced 3 1 0 0
 op twin r5 r5 through false rows 0 plane true sub [1, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r5[1] 0 0 0 r5[1] false
 op twin r2 r5 through false rows 0 plane false sub [2, 2, 1, 0, 0, 0] colour false
 op plane r2 r5
 HOST
@@ -91282,7 +91135,6 @@ root_signature type 0 vis 5 range 0 1 0 0 0xffffffff
 CreateGraphicsPipelineState o102 vs 23 a8954120cdc8767f ps 12 36e81a6e43cbca65 mask 0xffffffff raster 3 1 0 0 0.0 0.0 1 0 0 0 0 depth 1 1 8 0 0 0 topology 3 targets 0 dsv 55 sample 1 0 node 0 flags 0
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=true format=55
 op twin r3 r7 through false rows 3 plane false sub [2, 0, 1, 0, 0, 0] colour true
-CopyTextureRegion r7[2] 0 0 0 r3[2] false
 counters 1737 1673 5650 839
 case 1911
 op plane r4 r3
@@ -91633,7 +91485,6 @@ CreateGraphicsPipelineState o102 vs 10 19efc924765eb00c ps 12 36e81a6e43cbca65 m
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=The parameter is incorrect. (0x80070057) steps=false format=61
 op twin r4 r1 through false rows 0 plane true sub [1, 2, 0, 4, 0, 0] colour false
 op twin r4 r5 through false rows 2 plane false sub [3, 0, 3, 4294967293, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r5[3] false
 op plane r2 r4
 HOST
 counters 1749 1677 5667 842
@@ -91756,7 +91607,6 @@ ResourceBarrier r20 0x800 0x0
 op twin r6 r4 through false rows 3 plane false sub [0, 0, 3, 0, 0, 0] colour true
 CopyTextureRegion r4[0] 0 0 0 r6[0] false
 op twin r4 r2 through false rows 3 plane false sub [3, 0, 2, 0, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r2[3] false
 counters 1751 1683 5675 843
 case 1921
 op plane r8 r6
@@ -91848,7 +91698,6 @@ RSSetScissorRects 0 0 607 585
 DrawInstanced 3 1 0 0
 op twin r4 r2 through false rows 0 plane true sub [3, 3, 1, 3, 0, 0] colour false
 op twin r4 r5 through false rows 2 plane false sub [3, 0, 2, 2, 0, 0] colour false
-CopyTextureRegion r4[3] 0 0 0 r5[3] false
 counters 1753 1683 5683 843
 case 1922
 op plane r7 r8
@@ -92022,7 +91871,6 @@ CopyResource r3 r7
 counters 1757 1683 5696 843
 case 1925
 op twin r3 r2 through false rows 1 plane false sub [1, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r3[1] 0 0 0 r2[1] false
 op plane r3 r3
 HOST
 HOST
@@ -92445,7 +92293,6 @@ HOST
 D3DCompile 137 4170a3bb4af48b6f larp corner vs_5_1 0 0 errors true
 WARN depth planes: no pipeline to draw one from its twin; such planes stay as they are error=0x12345678 steps=false format=45
 op twin r5 r2 through false rows 3 plane false sub [2, 0, 4, 2, 0, 0] colour true
-CopyTextureRegion r2[2] 0 0 0 r5[2] false
 op twin r1 r2 through true rows 0 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
 op plane r1 r7
 HOST
@@ -93815,7 +93662,6 @@ DrawInstanced 3 1 0 0
 counters 1787 1701 5819 854
 case 1955
 op twin r3 r5 through false rows 3 plane true sub [2, 0, 2, 4294967295, 0, 0] colour true
-CopyTextureRegion r5[2] 0 0 0 r3[2] false
 counters 1787 1702 5819 855
 case 1956
 op twin r3 r3 through true rows 1 plane true sub [4294967295, 0, 0, 0, 0, 0] colour false
@@ -93839,7 +93685,6 @@ case 1957
 op twin r6 r7 through false rows 1 plane true sub [1, 0, 2, 1, 0, 0] colour true
 CopyTextureRegion r7[1] 0 0 0 r6[1] false
 op twin r3 r1 through false rows 0 plane true sub [3, 0, 2, 1, 0, 0] colour false
-CopyTextureRegion r3[3] 0 0 0 r1[3] false
 op plane r2 r5
 HOST
 HOST
@@ -94248,7 +94093,6 @@ CopyTextureRegion r8[4] 0 0 0 r20@5208576:28x60x1/768:52 false
 CopyTextureRegion r8[5] 0 0 0 r20@170668288:44x75x1/1536:42 false
 ResourceBarrier r20 0x800 0x0
 op twin r6 r5 through false rows 0 plane false sub [3, 0, 0, 1, 0, 0] colour false
-CopyTextureRegion r6[3] 0 0 0 r5[3] false
 op plane r6 r2
 HOST
 HOST
