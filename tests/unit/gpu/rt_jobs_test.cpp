@@ -194,3 +194,19 @@ TEST(gpu_rt_jobs_install_fills_its_entries) {
   CK(now.pieces_readable == before.pieces_readable && now.rt_prebuild == nullptr && now.rt_block == nullptr);
   bv::set_bvh_calls(saved);
 }
+
+// Upstream #5484: ahead of a structure copy, the source, a distinct destination and (with the positions' copy) the
+// pool are barriered, each once.
+TEST(gpu_rt_jobs_pre_copy_uav_targets_include_dest_and_pool_once) {
+  const auto got = [](u32 from, u32 dest, std::optional<u32> pool) {
+    const auto [targets, len] = rt::pre_copy_uav_targets(from, dest, pool);
+    return std::vector<u32>(targets.begin(), targets.begin() + static_cast<std::ptrdiff_t>(len));
+  };
+  CK(got(1, 2, 3) == std::vector<u32>{1, 2, 3});
+  CK(got(1, 2, std::nullopt) == std::vector<u32>{1, 2});
+  CK(got(1, 1, 3) == std::vector<u32>{1, 3});
+  CK(got(1, 1, std::nullopt) == std::vector<u32>{1});
+  CK(got(1, 2, 2) == std::vector<u32>{1, 2});
+  // The pool is the source: deduplicated against the source, not only the destination.
+  CK(got(1, 2, 1) == std::vector<u32>{1, 2});
+}
