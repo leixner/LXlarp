@@ -210,7 +210,14 @@ TEST(gpu_host_graphics_queue_lock_serializes_graphics_and_leaves_others) {
   int compute = 0;
   for (int i = 0; i < 2000; ++i) ho::detail::with_graphics_lock_for(lock, false, [&] { ++compute; });
   CHECK(compute == 2000);
-  CHECK(!lock.try_lock());
+  // Still held after the compute calls. Asked from another thread: try_lock on a std::mutex this thread owns is
+  // undefined.
+  bool taken_elsewhere = true;
+  std::thread([&] {
+    taken_elsewhere = lock.try_lock();
+    if (taken_elsewhere) lock.unlock();
+  }).join();
+  CHECK(!taken_elsewhere);
   // Not a made host's queue: no lock.
   CHECK(!ho::is_graphics_queue(nullptr));
 }
