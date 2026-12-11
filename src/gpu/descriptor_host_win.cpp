@@ -525,6 +525,8 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
   }
   const u64 width = on_grid ? grid_bytes : shadow_host_shape(shadow).first;
   const u64 unit = window ? 4 : element;
+  // A typed view reaches a little past its last element, as on the console (kViewSlack).
+  if (!window) buffer.NumElements = with_slack(buffer.NumElements, unit);
   buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
   const u64 first = buffer.FirstElement;
   const u32 count = buffer.NumElements, stride = buffer.StructureByteStride;
@@ -608,6 +610,8 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
   }
   buffer.CounterOffsetInBytes = 0;
   const u64 unit = window ? 4 : element;
+  // A typed view reaches a little past its last element, as on the console (kViewSlack).
+  if (!window) buffer.NumElements = with_slack(buffer.NumElements, unit);
   buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
   const u64 first = buffer.FirstElement;
   const u32 count = buffer.NumElements, stride = buffer.StructureByteStride;
