@@ -1410,43 +1410,73 @@ HostTexture::~HostTexture() {
   texture->Release();
 }
 
-std::vector<std::pair<std::array<u32, 6>, u32>> HostTexture::layouts() const {
-  std::lock_guard lock(mu_);
+std::vector<std::pair<std::array<u32, 6>, u32>> SubresourceLayouts::ranges() const {
   std::vector<std::pair<std::array<u32, 6>, u32>> out;
-  if (layouts_.each.empty()) {
-    out.emplace_back(barriers::kWhole, layouts_.all);
+  if (each.empty()) {
+    out.emplace_back(barriers::kWhole, all);
   } else {
-    out.reserve(layouts_.each.size());
-    for (usize i = 0; i < layouts_.each.size(); ++i)
-      out.emplace_back(std::array<u32, 6>{static_cast<u32>(i), 0, 0, 0, 0, 0}, layouts_.each[i]);
+    out.reserve(each.size());
+    for (usize i = 0; i < each.size(); ++i)
+      out.emplace_back(std::array<u32, 6>{static_cast<u32>(i), 0, 0, 0, 0, 0}, each[i]);
   }
   return out;
 }
 
-void HostTexture::stated(const std::array<u32, 6>& sub, u32 layout) {
-  const auto [mips, slices, planes] = shape_;
-  std::lock_guard lock(mu_);
+void SubresourceLayouts::stated(const std::array<u32, 3>& shape, const std::array<u32, 6>& sub, u32 layout) {
   if (sub[1] == 0 && sub[0] == barriers::kAllSubresources) {
-    layouts_.all = layout;
-    layouts_.each.clear();
+    all = layout;
+    each.clear();
     return;
   }
-  if (layouts_.each.empty()) {
-    if (layouts_.all == layout) return;
-    layouts_.each.assign(usize{mips} * slices * planes, layouts_.all);
-  }
+  const auto [mips, slices, planes] = shape;
+  constexpr usize kMaxSize = std::numeric_limits<usize>::max();
+  const usize ms = usize{mips} * slices;  // below 2^64: both below 2^32
+  if (planes != 0 && ms > kMaxSize / planes) return;
+  const usize total = ms * planes;
+  if (total == 0) return;
+  // Each is filled from the one for all the first time a part differs.
+  const auto split = [&] {
+    if (!each.empty()) return true;
+    if (all == layout) return false;
+    each.assign(total, all);
+    return true;
+  };
   if (sub[1] == 0) {
-    if (sub[0] < layouts_.each.size()) layouts_.each[sub[0]] = layout;
+    if (sub[0] >= total) return;
+    if (!split()) return;
+    each[sub[0]] = layout;
   } else {
-    for (u32 plane = sub[4]; plane < std::min<u32>(sub[4] + sub[5], planes); ++plane)
-      for (u32 slice = sub[2]; slice < std::min<u32>(sub[2] + sub[3], slices); ++slice)
-        for (u32 mip = sub[0]; mip < std::min<u32>(sub[0] + sub[1], mips); ++mip)
-          layouts_.each[usize{mip} + usize{slice} * mips + usize{plane} * mips * slices] = layout;
+    // Enhanced-barrier counts can be u32 max (all remaining): saturate, then clamp to the shape.
+    constexpr u32 kAll = 0xFFFF'FFFFu;
+    const auto end = [](u32 first, u32 count, u32 bound) { return std::min(first > kAll - count ? kAll : first + count, bound); };
+    const u32 p_end = end(sub[4], sub[5], planes);
+    const u32 s_end = end(sub[2], sub[3], slices);
+    const u32 m_end = end(sub[0], sub[1], mips);
+    if (sub[4] >= p_end || sub[2] >= s_end || sub[0] >= m_end) return;
+    if (sub[4] == 0 && p_end == planes && sub[2] == 0 && s_end == slices && sub[0] == 0 && m_end == mips) {
+      all = layout;
+      each.clear();
+      return;
+    }
+    if (!split()) return;
+    for (u32 plane = sub[4]; plane < p_end; ++plane)
+      for (u32 slice = sub[2]; slice < s_end; ++slice)
+        for (u32 mip = sub[0]; mip < m_end; ++mip) each[usize{mip} + usize{slice} * mips + usize{plane} * ms] = layout;
   }
-  if (std::ranges::all_of(layouts_.each, [&](u32 l) { return l == layout; })) {
-    layouts_.all = layout;
-    layouts_.each.clear();
+  if (std::ranges::all_of(each, [&](u32 l) { return l == layout; })) {
+    all = layout;
+    each.clear();
   }
+}
+
+std::vector<std::pair<std::array<u32, 6>, u32>> HostTexture::layouts() const {
+  std::lock_guard lock(mu_);
+  return layouts_.ranges();
+}
+
+void HostTexture::stated(const std::array<u32, 6>& sub, u32 layout) {
+  std::lock_guard lock(mu_);
+  layouts_.stated(shape_, sub, layout);
 }
 
 void HostTexture::note_cast_view() noexcept {

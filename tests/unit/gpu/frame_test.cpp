@@ -31,12 +31,15 @@ TEST(gpu_frame_next_tick_arithmetic) {
 namespace {
 std::atomic<int> g_ticks{0};
 void on_tick() { g_ticks.fetch_add(1); }
+std::atomic<u64> g_pressure_frames{0};
+void on_pressure(u64 frame) { g_pressure_frames.fetch_add(frame); }
 }  // namespace
 
 TEST(gpu_frame_waits_hand_out_consecutive_tokens) {
   fr::detail::reset();
   fr::FrameHooks hooks;
   hooks.host_tick = on_tick;
+  hooks.pressure_tick = on_pressure;
   fr::set_frame_hooks(hooks);
   CHECK(fr::set_interval(nullptr, nullptr, 2000, 1, 0) == fr::kOk);
   u64 token = 0;
@@ -50,6 +53,8 @@ TEST(gpu_frame_waits_hand_out_consecutive_tokens) {
   CHECK(took >= std::chrono::milliseconds(7));
   CHECK(took < std::chrono::milliseconds(500));
   CHECK(fr::current() == 5 && g_ticks.load() == 5);
+  // The streaming pressure steps once per frame begun, with its number.
+  CHECK(g_pressure_frames.load() == 1 + 2 + 3 + 4 + 5);
   // A flip wait keeps the title's token and counts no frame.
   token = 99;
   CHECK(fr::wait(nullptr, 2, 1000, nullptr, 0, &token) == fr::kOk);

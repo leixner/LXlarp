@@ -130,4 +130,19 @@ enum class Mode : u8 {
 // one_domain chooses among (1: nothing to choose).
 [[nodiscard]] usize largest_cache_domains(std::span<const std::pair<u64, u64>> caches, u64 fast);
 
+namespace detail {
+inline constexpr u32 kCreateSuspended = 4;
+// A title thread created suspended to be bound: resumed unless the title asked for it suspended. A failed
+// resume (ResumeThread's u32 max) closes it and gives false: the title gets no thread (upstream larp #5672).
+template <class Resume, class Close>
+[[nodiscard]] bool resume_created_thread(void* thread, u32 flags, Resume&& resume, Close&& close) {
+  if ((flags & kCreateSuspended) != 0) return true;
+  if (resume(thread) == ~u32{0}) {
+    close(thread);
+    return false;
+  }
+  return true;
+}
+}  // namespace detail
+
 }  // namespace larp::hle::placement

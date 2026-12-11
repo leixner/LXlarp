@@ -120,3 +120,30 @@ TEST(gpu_host_touch_flight_built_once) {
   CK(!ho::touches(std::vector<std::pair<usize, usize>>{{0x10, 0x20}}, 0x20, 0x30));
   CK(!ho::touches(std::vector<std::pair<usize, usize>>{{0x10, 0x20}}, 0x18, 0x18));
 }
+
+// Upstream #5507: a ray-tracing structure or positions write meets any ray-tracing read or write on the other queue;
+// ray-tracing reads together, and work that is not ray tracing, still overlap.
+TEST(gpu_host_touch_meet_orders_cross_queue_rt_writes_only) {
+  ho::Touch none, read, write, both;
+  read.rt_read = true;
+  write.rt_write = true;
+  both.rt_read = both.rt_write = true;
+  CK(ho::meet(write, read).order && ho::meet(read, write).order && ho::meet(write, write).order);
+  CK(ho::meet(both, read).order && ho::meet(read, both).order);
+  CK(!ho::meet(read, read).order && !ho::meet(write, none).order && !ho::meet(none, write).order);
+  CK(!ho::meet(read, none).order && !ho::meet(none, none).order);
+}
+
+TEST(gpu_host_touch_of_reads_the_lists_rt_notes) {
+  const Saved saved;
+  ls::HostList reader, writer;
+  reader.note_rt_read();
+  writer.note_rt_write();
+  CK(reader.dirty.load() && writer.dirty.load());
+  const ls::HostList* const runs[] = {&reader, &writer};
+  const ho::Touch t = ho::Touch::of(std::span<const ls::HostList* const>(runs, 1), {}, {}, 0);
+  const ho::Touch u = ho::Touch::of(std::span<const ls::HostList* const>(runs + 1, 1), {}, {}, 0);
+  const ho::Touch both = ho::Touch::of(runs, {}, {}, 0);
+  CK(t.rt_read && !t.rt_write && u.rt_write && !u.rt_read && both.rt_read && both.rt_write);
+  CK(ho::meet(t, u).order && !ho::meet(t, t).order);
+}

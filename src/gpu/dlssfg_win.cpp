@@ -176,8 +176,10 @@ std::expected<void, std::string> real_run_own(ID3D12GraphicsCommandList* list, v
   if (h == nullptr) return std::unexpected(std::string(kNoHostDevice));
   auto* queue = static_cast<ID3D12CommandQueue*>(h->queues[queues::kGraphics]);
   ID3D12CommandList* lists[] = {list};
-  queue->ExecuteCommandLists(1, lists);
-  const HRESULT hr = queue->Signal(static_cast<ID3D12Fence*>(fence), value);
+  const HRESULT hr = host::detail::with_graphics_lock_for(host::graphics_queue_lock(), true, [&] {
+    queue->ExecuteCommandLists(1, lists);
+    return queue->Signal(static_cast<ID3D12Fence*>(fence), value);
+  });
   if (FAILED(hr)) return std::unexpected(hr_text(hr));
   return {};
 }
@@ -251,6 +253,8 @@ void add_presenting_calls(DlssfgCalls& c) {
   c.overlay_shown = [] { return overlay::shown(); };
   c.overlay_record = real_overlay_record;
   c.present = [](void* swap_chain, u32 flags) -> i32 {
+    // On the graphics queue, as the title's submissions are (host::graphics_queue_lock).
+    const std::lock_guard<std::mutex> hold(host::graphics_queue_lock());
     return static_cast<i32>(static_cast<IDXGISwapChain3*>(swap_chain)->Present(0, flags));
   };
   c.presented = [](i32 result) { host::presented(result); };

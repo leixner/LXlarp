@@ -34,6 +34,8 @@ inline constexpr u32 kParameter = 6;
 // Descriptor types (the header's `kind`).
 inline constexpr u64 kQueryGetVersions = 4;
 inline constexpr u64 kQueryGetProviderVersion = 6;
+// FFX_API_DESC_TYPE_OVERRIDE_VERSION: chained to a creation, it picks the provider.
+inline constexpr u64 kOverrideVersion = 5;
 inline constexpr u64 kCreateBackendDx12 = 0x0000'0002;
 inline constexpr u64 kCreateUpscale = 0x0001'0000;
 inline constexpr u64 kDispatchUpscale = 0x0001'0001;
@@ -96,7 +98,13 @@ struct ProviderVersion {
   u64 id = 0;
   const char* name = nullptr;
 };
-static_assert(sizeof(Header) == 16 && sizeof(BackendDx12) == 24 && sizeof(ProviderVersion) == 32);
+// ffxOverrideVersion.
+struct OverrideVersion {
+  Header header;
+  u64 version = 0;
+};
+static_assert(sizeof(Header) == 16 && sizeof(BackendDx12) == 24 && sizeof(ProviderVersion) == 32 &&
+              sizeof(OverrideVersion) == 24);
 
 using Context = void*;
 // The loader's entry points (cdecl).
@@ -119,6 +127,8 @@ enum class Library : u8 { Amd = 0, Ditto = 1 };
 // The versions the loader has of the effect `create_desc_type` creates: ids
 // and names (empty: not loaded, or it has none).
 [[nodiscard]] std::vector<std::pair<u64, std::string>> versions(Library library, u64 create_desc_type);
+// `LARP_FSR_FG_VERSION`: the AMD frame-generation provider asked for, as set.
+[[nodiscard]] std::optional<std::string> fg_version_wanted();
 // The name of the provider behind `context`.
 [[nodiscard]] std::optional<std::string> provider(Library library, Context* context);
 // Loads the library once: what was loaded, as the log says it, or why not.

@@ -16,6 +16,12 @@
 // So the title's samplers (kTitle) are made right after the device, in the
 // table's order, and kept (`prime`). The places are part of a blob's name
 // (`places`): blobs written before this are not read.
+//
+// So is a generation (kGeneration): blobs with static samplers written before it (larp 1.2.2 to
+// 1.2.6-rc.1, whose names had none) are not read either, and their pipelines are compiled again,
+// once, in the same order and places. Only larp's own blob names change: the serialized root
+// signatures stay byte for byte the same, so the driver's own shader cache still serves what it
+// holds, and pipelines without static samplers, AMD, Intel and Wine are as before (upstream #2206).
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -23,6 +29,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <mutex>
 
 #include "larp/core/log.h"
@@ -189,36 +196,70 @@ std::vector<u8> places(ID3D12Device* device, std::span<const shader::emit::Stati
   Made* const made = g_made.load(std::memory_order_acquire);
   if (made == nullptr || samplers.empty()) return {};
   std::lock_guard lock(made->mu);
-  static constexpr std::string_view kHead = "sampler places";
-  std::vector<u8> name(kHead.begin(), kHead.end());
+  return detail::places_in(
+      made->samplers, samplers,
+      [] {
+        t_run_own = true;
+        return run();
+      },
+      [&](const Words& w) {
+        ID3D12RootSignature* root = nullptr;
+        const Hresult hr = root_with(device, w, &root);
+        if (hr >= 0 && root != nullptr)
+          made->roots.push_back(root);
+        else
+          LARP_LOG(Warn, "gpu", "static samplers: refused", log_arg("error", hresult_text(hr)));
+      });
+}
+
+std::vector<u8> detail::places_in(std::vector<Words>& made, std::span<const shader::emit::StaticSampler> samplers,
+                                  const std::function<std::array<u64, 2>()>& run,
+                                  const std::function<void(const Words&)>& unlisted) {
+  std::vector<Place> places;
+  places.reserve(samplers.size());
   for (const auto& s : samplers) {
-    const Words w = detail::words(s);
-    auto at = std::ranges::find(made->samplers, w);
-    if (at == made->samplers.end()) {
+    const Words w = words(s);
+    auto at = std::ranges::find(made, w);
+    if (at == made.end()) {
       LARP_LOG(Warn, "gpu", "static samplers: one not in the list, its pipelines are compiled at every start",
                log_arg("sampler", words_text(w)));
-      ID3D12RootSignature* root = nullptr;
-      const Hresult hr = root_with(device, w, &root);
-      if (hr >= 0 && root != nullptr)
-        made->roots.push_back(root);
-      else
-        LARP_LOG(Warn, "gpu", "static samplers: refused", log_arg("error", hresult_text(hr)));
-      made->samplers.push_back(w);
-      at = made->samplers.end() - 1;
+      unlisted(w);
+      made.push_back(w);
+      at = made.end() - 1;
     }
-    const usize place = static_cast<usize>(at - made->samplers.begin());
-    const u32 place32 = static_cast<u32>(place);
-    append(name, &place32, 4);
-    if (place >= kTitle.size() || kTitle[place] != w) {
-      const auto number = run();
-      append(name, number.data(), 16);
-      t_run_own = true;
-    }
+    const auto place = static_cast<usize>(at - made.begin());
+    const bool title = place < kTitle.size() && kTitle[place] == w;
+    places.emplace_back(static_cast<u32>(place), title ? std::nullopt : std::optional(run()));
+  }
+  return encode(places);
+}
+
+std::vector<u8> detail::encode(std::span<const Place> places) {
+  if (places.empty()) return {};
+  static constexpr std::string_view kHead = "sampler places";
+  std::vector<u8> name(kHead.begin(), kHead.end());
+  append(name, &kGeneration, 4);
+  for (const auto& [place, number] : places) {
+    append(name, &place, 4);
+    if (number) append(name, number->data(), 16);
   }
   return name;
 }
 
 bool take_run_own() noexcept { return std::exchange(t_run_own, false); }
+
+void detail::use_made(std::optional<std::vector<Words>> samplers) {
+  Made* made = nullptr;
+  if (samplers) {
+    made = new Made;
+    made->samplers = std::move(*samplers);
+  }
+  Made* const was = g_made.exchange(made, std::memory_order_acq_rel);
+  if (was != nullptr) {
+    for (ID3D12RootSignature* const root : was->roots) root->Release();
+    delete was;
+  }
+}
 
 std::string_view identity() {
   Made* const made = g_made.load(std::memory_order_acquire);

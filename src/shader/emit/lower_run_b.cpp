@@ -634,7 +634,17 @@ V Lower::user_at(u32 index) {
   }
   const V h = *user_data_;
   const usize entry = s_.entry;
-  const V row = s_.m.i32_const(index / 4);
+  V row = s_.m.i32_const(index / 4);
+  // The row plus a dword the host sets to 0 (shader::kUserZero, which says why).
+  if (!user_zero_loading_ && emit::detail::user_zero_wanted(x_.native.stage)) {
+    if (!user_zero_) {
+      user_zero_loading_ = true;
+      const V z = host_word(static_cast<RootType>(shader::kUserZero), 0, 0);
+      user_zero_loading_ = false;
+      user_zero_ = z;
+    }
+    row = s_.m.bin(entry, Bin::Add, row, *user_zero_);
+  }
   const V r = s_.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s_.t.cbuf_ret, 59, {h, row});
   return s_.m.extract(entry, r, index % 4);
 }

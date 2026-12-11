@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "larp/gpu/bvh.h"
+#include "larp/gpu/host_list.h"
 
 namespace larp::gpu::rt {
 
@@ -291,11 +292,23 @@ void copied(usize list, u64 dest, u64 source, u32 mode) {
         return;
       }
       const u32 how = compact ? kCopyCompact : kCopyClone;
+      l->note_rt_write();
       if (g_calls.noted_barrier != nullptr) g_calls.noted_barrier(l);
-      const std::array<Barrier, 1> before{uav_barrier_for(from_resource)};
-      if (g_calls.barriers != nullptr) g_calls.barriers(l4, before);
+      const bool copy_positions = from_range && range;
+      // The destination and the positions' pool too: the targeted barrier on
+      // the source alone left a reused destination and the pool unordered
+      // against the list's earlier work on them (upstream #5484).
+      const auto [targets, n_targets] = pre_copy_uav_targets<void*>(
+          from_resource.get(), resource.get(),
+          copy_positions ? std::optional<void*>(ready->copies.pool.get()) : std::nullopt);
+      std::array<Barrier, 3> before{};
+      for (usize i = 0; i < n_targets; ++i) {
+        before[i] = uav_barrier();
+        before[i].resource = targets[i];
+      }
+      if (g_calls.barriers != nullptr) g_calls.barriers(l4, std::span<const Barrier>(before.data(), n_targets));
       if (g_calls.copy_structure != nullptr) g_calls.copy_structure(l4, gpu, from_gpu, how);
-      if (from_range && range) {
+      if (copy_positions) {
         if (g_calls.bind != nullptr) g_calls.bind(ready->copies.copy, l);
         const u32 quads = static_cast<u32>(from_range->len() / 16);
         const u32 groups = std::clamp<u32>(quads / 64 + (quads % 64 != 0 ? 1 : 0), 1, kMostPassGroups);
@@ -310,7 +323,7 @@ void copied(usize list, u64 dest, u64 source, u32 mode) {
       }
       // Targeted UAV barriers on the written structure (and the positions' pool if copied).
       if (g_calls.barriers != nullptr) {
-        if (from_range && range) {
+        if (copy_positions) {
           const std::array<Barrier, 2> after{uav_barrier_for(resource), uav_barrier_for(ready->copies.pool)};
           g_calls.barriers(l4, after);
         } else {
@@ -522,6 +535,10 @@ void record(usize list, std::vector<Job> jobs, bool rehydrate) {
     for (const auto& [copy, at, len] : copies) {
       if (g_calls.refresh != nullptr) g_calls.refresh(l, copy, at, len);
     }
+    // The builds write structures and the positions' pool (upstream #5507). Noted here, ahead of record_jobs, where
+    // the Rust notes inside record_jobs after its early returns (no descriptions, no scratch): inert while rt-7's
+    // record_jobs is null, and it only orders more than needed once it lands. Move it into record_jobs then.
+    if (g_calls.record_jobs != nullptr) l->note_rt_write();
     const bool passes = g_calls.record_jobs != nullptr && g_calls.record_jobs(*ready, l, std::move(jobs), rehydrate);
     // Our passes set the compute root signature and pipeline.
     if (passes && g_calls.host_compute_lost != nullptr) g_calls.host_compute_lost(state);

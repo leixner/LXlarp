@@ -36,6 +36,55 @@ constexpr bool is_space(wchar_t c) noexcept {
          (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
 }
 
+// The title's command-line string split by the Windows C runtime's backslash and quote rules (upstream #5632):
+// spaces and tabs part arguments outside quotes; 2n backslashes before a quote are n and the quote toggles
+// quoting, 2n+1 are n and a literal quote; "" inside quotes is a literal quote; other backslashes are kept.
+std::vector<std::wstring> split_windows_args(std::wstring_view raw) {
+  std::vector<std::wstring> args;
+  usize at = 0;
+  const auto blank = [](wchar_t c) { return c == L' ' || c == L'\t'; };
+  while (at < raw.size()) {
+    while (at < raw.size() && blank(raw[at])) ++at;
+    if (at == raw.size()) break;
+    std::wstring arg;
+    bool quoted = false;
+    while (at < raw.size() && (quoted || !blank(raw[at]))) {
+      if (raw[at] == L'\\') {
+        const usize start = at;
+        while (at < raw.size() && raw[at] == L'\\') ++at;
+        const usize slashes = at - start;
+        if (at < raw.size() && raw[at] == L'"') {
+          arg.append(slashes / 2, L'\\');
+          if (slashes % 2 == 1) {
+            arg.push_back(L'"');
+          } else if (quoted && at + 1 < raw.size() && raw[at + 1] == L'"') {
+            arg.push_back(L'"');
+            ++at;
+          } else {
+            quoted = !quoted;
+          }
+          ++at;
+        } else {
+          arg.append(slashes, L'\\');
+        }
+      } else if (raw[at] == L'"') {
+        if (quoted && at + 1 < raw.size() && raw[at + 1] == L'"') {
+          arg.push_back(L'"');
+          at += 2;
+        } else {
+          quoted = !quoted;
+          ++at;
+        }
+      } else {
+        arg.push_back(raw[at]);
+        ++at;
+      }
+    }
+    args.push_back(std::move(arg));
+  }
+  return args;
+}
+
 // Our own arguments, without the executable.
 std::vector<std::wstring> own_args() {
   std::vector<std::wstring> out;
@@ -157,18 +206,10 @@ std::vector<std::wstring> relaunch_args(std::vector<std::wstring> ours, std::wst
     if (slot != out.end()) *slot = widen(exe);
   }
   const std::wstring wide = widen(args);
-  bool any = false;
-  for (usize i = 0; i < wide.size();) {
-    while (i < wide.size() && is_space(wide[i])) ++i;
-    usize end = i;
-    while (end < wide.size() && !is_space(wide[end])) ++end;
-    if (end > i) {
-      if (!any) out.emplace_back(L"--");
-      any = true;
-      out.emplace_back(wide.substr(i, end - i));
-    }
-    i = end;
-  }
+  // Only white space (as the Rust's `trim`): no title arguments.
+  if (std::all_of(wide.begin(), wide.end(), is_space)) return out;
+  out.emplace_back(L"--");
+  for (std::wstring& arg : split_windows_args(wide)) out.push_back(std::move(arg));
   return out;
 }
 

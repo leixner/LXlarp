@@ -395,6 +395,18 @@ void set_list_hooks(const ListHooks& hooks) noexcept;
 // other hooks.
 void install() noexcept;
 
+// ---- The title's recording threads (LARP_OPT_RECORD_PRIORITY, upstream #3751) ----
+// The title runs its fourteen job threads at HIGHEST and the threads that record its lists at NORMAL. On a host with
+// fewer cores than the title keeps busy, the scheduler lets any ready job thread go first, and the long recording
+// tasks at a frame's end wait (upstream measured 2.3 ms less a frame, +-0.45, on an 8-core Ryzen 7 3700X with an RTX
+// 3080). At a reset of one of the title's lists: a thread below HIGHEST is raised to it while the setting asks, and
+// put back to what it had when it no longer does; a thread at HIGHEST or above (the render thread), or whose
+// priority is unreadable, is left as it is; nothing is ever lowered below where it was.
+void recording_priority();
+// At each frame-rate line: with LARP_OPT_RECORD_PRIORITY=ab, says how the recording threads ran over its frames and
+// switches for the next ones (each thread follows at its next list reset).
+void record_priority_line();
+
 namespace detail {
 // The most host lists kept idle, and the most upload memory they may keep
 // between them.

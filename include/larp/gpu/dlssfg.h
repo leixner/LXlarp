@@ -399,6 +399,51 @@ struct StreamlineProjection {
                                                                 std::array<u32, 2> render, bool depth_inverted);
 };
 
+// ---- Streamline's camera (upstream #3838): the title's camera, not identities, so DLSS-G reprojects depth right
+// and what stands still on screen while the camera moves (a driven car's bumper and wheels) does not flicker.
+
+inline constexpr F4 kIdentity = {{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f},
+                                  {0.0f, 0.0f, 0.0f, 1.0f}}};
+
+// The title's camera of a frame given to Streamline, and of the frame given before it (none: none was, or that one
+// had no camera).
+struct StreamlineCamera {
+  View view;
+  std::optional<View> earlier;
+};
+
+// The camera to give Streamline for a frame whose view is `now`, after a frame whose camera was `previous` (none:
+// the present before had no usable frame; a none inside: its frame had no camera); and whether the history must
+// start anew: the first frame, or a change between the title's camera and none.
+[[nodiscard]] std::pair<std::optional<StreamlineCamera>, bool> streamline_camera(
+    const std::optional<std::optional<View>>& previous, const std::optional<View>& now);
+
+// The camera part of Streamline's constants: the projection and its inverse, the two clip-to-clip transforms, the
+// camera in the world (right, up, forward and position), and near, far, field of view and aspect.
+struct StreamlineCameraConstants {
+  F4 to_clip{};
+  F4 from_clip{};
+  F4 clip_to_prev_clip{};
+  F4 prev_clip_to_clip{};
+  std::array<std::array<f32, 3>, 4> axes{};
+  f32 near_plane = 0;
+  f32 far_plane = 0;
+  f32 fov = 0;
+  f32 aspect = 0;
+  // With the title's camera: its projection and place in the world, and the transforms between its clip space and
+  // the earlier frame's (the frame's own where there is none), as larp's own DLSS frame generation gives NGX. Without
+  // a camera, or where any of those is not finite: the dispatch's projection, identities and a camera at the origin.
+  [[nodiscard]] static StreamlineCameraConstants of(const StreamlineCamera* camera,
+                                                    const StreamlineProjection& projection);
+};
+
+// LARP_SLFG_NO_CAMERA as larp_core's switch::on reads a value: 1, on, true, yes (any case, trimmed) on; unset,
+// empty, 0, off, false, no off; any other word on, with a warning.
+[[nodiscard]] bool no_camera_said(std::optional<std::string_view> value);
+// LARP_SLFG_NO_CAMERA=1: Streamline's frame generation is given the identity constants of #590 to v1.3.0-rc.1,
+// whatever the title's camera is; for comparing only (read once, said once).
+[[nodiscard]] bool streamline_without_camera();
+
 // ---- Part 2 (dlssfg.rs 746-983): the frame's inputs, from the title's upscaler dispatch to its present.
 
 // What the layer's answer to the title's upscaler dispatch (DLSS's or FSR's) knows of the frame.
