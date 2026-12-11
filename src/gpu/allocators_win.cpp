@@ -40,10 +40,14 @@ struct State {
 struct detail::Pooled {
   ID3D12CommandAllocator* allocator = nullptr;
   usize kind = 0;
+  // The home of the thread that made it (none: made for one list alone).
+  std::weak_ptr<detail::Home<std::shared_ptr<detail::Pooled>>> home;
   std::mutex mu;
   State state;
 
-  Pooled(ID3D12CommandAllocator* allocator_, usize kind_) noexcept : allocator(allocator_), kind(kind_) {}
+  Pooled(ID3D12CommandAllocator* allocator_, usize kind_,
+         std::weak_ptr<detail::Home<std::shared_ptr<detail::Pooled>>> home_) noexcept
+      : allocator(allocator_), kind(kind_), home(std::move(home_)) {}
   Pooled(const Pooled&) = delete;
   Pooled& operator=(const Pooled&) = delete;
   ~Pooled() {
@@ -56,29 +60,31 @@ namespace {
 
 using detail::Pooled;
 using PooledRef = std::shared_ptr<Pooled>;
+using Home = detail::Home<PooledRef>;
 
-// Allocators reset, with no list recorded from them, by kind.
-std::mutex g_free_mu;
-// Never destroyed, as the release's static: no allocator is released as the process ends.
-std::vector<PooledRef>* const g_free = new std::vector<PooledRef>[2];
+// Allocators reset and free in every live thread's home.
+std::atomic<usize> g_free_count{0};
 
-// Resets an allocator no lease and no thread holds and keeps it for reuse.
+// Resets an allocator no lease and no thread holds and returns it to the home
+// of the thread that made it; with that thread gone it is let go.
 // (Nothing else can reach it: no thread takes it, no list is on it.)
 void free_one(PooledRef pooled) {
-  // Every list recorded from it since its reset gave its lease back: none is
-  // recording, and none the card may still run.
-  if (const HRESULT hr = pooled->allocator->Reset(); FAILED(hr) && g_hooks.host_fail != nullptr)
-    g_hooks.host_fail(std::format("a command allocator did not reset ({:#010x})", static_cast<u32>(hr)));
-  g_counts[detail::kReset].fetch_add(1, std::memory_order_relaxed);
+  const std::weak_ptr<Home> home = pooled->home;
   const usize kind = pooled->kind;
-  const std::lock_guard guard(g_free_mu);
-  g_free[kind].push_back(std::move(pooled));
+  (void)detail::return_home(home, kind, std::move(pooled), g_free_count, [](const PooledRef& p) {
+    // Every list recorded from it since its reset gave its lease back: none
+    // is recording, and none the card may still run.
+    if (const HRESULT hr = p->allocator->Reset(); FAILED(hr) && g_hooks.host_fail != nullptr)
+      g_hooks.host_fail(std::format("a command allocator did not reset ({:#010x})", static_cast<u32>(hr)));
+    g_counts[detail::kReset].fetch_add(1, std::memory_order_relaxed);
+  });
 }
 
-// A thread's allocators for the frame, by kind.
+// A thread's allocators for the frame, by kind, and its home.
 struct Taken {
   u64 frame = 0;
   std::vector<PooledRef> by_kind[2];
+  std::shared_ptr<Home> home;
 
   // The frame moved on (or the thread ends): its allocators take no more
   // lists, and those with no lease out are reset.
@@ -102,6 +108,12 @@ thread_local bool t_ended = false;
 thread_local Taken t_taken;
 
 Taken::~Taken() {
+  // The home closes first: what it kept is let go, and the allocators let go
+  // below find no home and are not reset.
+  if (std::shared_ptr<Home> h = std::move(home)) {
+    std::vector<PooledRef> drained = h->close_and_drain(g_free_count);
+    drained.clear();
+  }
   let_go();
   t_ended = true;
 }
@@ -120,16 +132,12 @@ bool claim(Pooled& pooled, u64 frame) {
   return true;
 }
 
-// A reset allocator of `kind`, kept or made, taken by a thread (`taken`) or
-// by one list alone.
-std::expected<PooledRef, Error> take(usize kind, bool taken) {
+// A reset allocator of `kind`, kept in the thread's `home` or made, taken by
+// a thread (`taken`) or by one list alone (no home).
+std::expected<PooledRef, Error> take(usize kind, bool taken, const std::shared_ptr<Home>& home) {
   PooledRef pooled;
-  {
-    const std::lock_guard guard(g_free_mu);
-    if (!g_free[kind].empty()) {
-      pooled = std::move(g_free[kind].back());
-      g_free[kind].pop_back();
-    }
+  if (home != nullptr) {
+    if (std::optional<PooledRef> kept = home->pop(kind, g_free_count)) pooled = std::move(*kept);
   }
   if (pooled == nullptr) {
     ID3D12Device* const device = g_hooks.host_device != nullptr ? g_hooks.host_device() : nullptr;
@@ -142,7 +150,7 @@ std::expected<PooledRef, Error> take(usize kind, bool taken) {
         FAILED(hr) || allocator == nullptr)
       return std::unexpected(FAILED(hr) ? hr : E_FAIL);
     g_counts[detail::kAlive].fetch_add(1, std::memory_order_relaxed);
-    pooled = std::make_shared<Pooled>(allocator, kind);
+    pooled = std::make_shared<Pooled>(allocator, kind, home);
   }
   {
     const std::lock_guard guard(pooled->mu);
@@ -169,7 +177,8 @@ std::expected<Lease, Error> open_with(usize kind, With&& with) {
         break;
       }
     if (pooled == nullptr) {
-      auto made = take(kind, true);
+      if (taken.home == nullptr) taken.home = std::make_shared<Home>();
+      auto made = take(kind, true, taken.home);
       if (!made) return std::unexpected(made.error());
       pooled = std::move(*made);
       (void)claim(*pooled, frame);
@@ -177,7 +186,7 @@ std::expected<Lease, Error> open_with(usize kind, With&& with) {
     }
   } else {
     // The thread is ending: one allocator for this list alone.
-    auto made = take(kind, false);
+    auto made = take(kind, false, nullptr);
     if (!made) return std::unexpected(made.error());
     pooled = std::move(*made);
     (void)claim(*pooled, frame);
@@ -273,10 +282,7 @@ std::array<u64, 5> counts() noexcept {
   return c;
 }
 
-usize free_count() {
-  const std::lock_guard guard(g_free_mu);
-  return g_free[0].size() + g_free[1].size();
-}
+usize free_count() { return g_free_count.load(std::memory_order_relaxed); }
 
 }  // namespace detail
 
