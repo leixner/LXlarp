@@ -539,10 +539,31 @@ bool take_run_own() noexcept;
 // it refused one.
 [[nodiscard]] std::string_view identity();
 
+// Part of the name of every blob with static samplers (`places`). Bumped when a release must
+// pass over the blobs with static samplers written before it on native Windows NVIDIA, without
+// touching the serialized root signatures or the driver's own shader cache: those of larp
+// 1.2.2 to 1.2.6-rc.1, whose names had none, are compiled again, once (upstream #2206). The
+// old blobs stay on disk under names no longer asked for.
+inline constexpr u32 kGeneration = 1;
+
 namespace detail {
 [[nodiscard]] Words words(const shader::emit::StaticSampler& s) noexcept;
 // `prime` whatever the adapter (the tests' devices).
 void prime_ordered(ID3D12Device* device);
+// A sampler's place and, for one not at its index in kTitle, this run's number.
+using Place = std::pair<u32, std::optional<std::array<u64, 2>>>;
+// The bytes `places` gives: "sampler places", kGeneration, then each place, followed by this
+// run's number for one not in kTitle. Nothing for no places.
+[[nodiscard]] std::vector<u8> encode(std::span<const Place> places);
+// `places` without the device: looks each sampler up in `made` (the samplers made, by place),
+// appends one not there and calls `unlisted` with it to make it, and gives the bytes of
+// `encode`. `run` is asked only for a sampler whose place is not its index in kTitle.
+[[nodiscard]] std::vector<u8> places_in(std::vector<Words>& made,
+                                        std::span<const shader::emit::StaticSampler> samplers,
+                                        const std::function<std::array<u64, 2>()>& run,
+                                        const std::function<void(const Words&)>& unlisted);
+// Tests: the samplers made, by place, as `prime` leaves them (no roots); none: as before `prime`.
+void use_made(std::optional<std::vector<Words>> samplers);
 }  // namespace detail
 
 }  // namespace samplers
