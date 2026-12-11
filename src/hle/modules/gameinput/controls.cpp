@@ -6,8 +6,27 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <system_error>
+
+#include "larp/core/switch.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+#endif
 
 namespace larp::hle::gameinput::controls {
 
@@ -821,6 +840,169 @@ std::vector<Path> candidates(const std::optional<Path>& explicit_path, const std
     out.push_back(std::move(p));
   }
   return out;
+}
+
+u8 normalize_rebind_vk(u8 vk) noexcept {
+  switch (vk) {
+    case 0xA0:
+    case 0xA1:
+      return 0x10;
+    case 0xA2:
+    case 0xA3:
+      return 0x11;
+    case 0xA4:
+    case 0xA5:
+      return 0x12;
+    default:
+      return vk;
+  }
+}
+
+std::string upsert_ini_key(std::string_view text, std::string_view key,
+                           std::span<const std::string_view> aliases, std::string_view value) {
+  auto eq_icase = [](std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (usize i = 0; i < a.size(); ++i) {
+      if (upper(a[i]) != upper(b[i])) return false;
+    }
+    return true;
+  };
+  auto matches_target = [&](std::string_view k) noexcept {
+    if (eq_icase(k, key)) return true;
+    for (std::string_view alias : aliases) {
+      if (eq_icase(k, alias)) return true;
+    }
+    return false;
+  };
+
+  const std::string_view eol = (text.find("\r\n") != std::string_view::npos) ? "\r\n" : "\n";
+  // `trim_start_matches('\u{FEFF}')`: every leading byte-order mark.
+  while (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+
+  std::vector<std::string> out_lines;
+  bool replaced = false;
+  usize pos = 0;
+  // `str::lines`: split at `\n`, and a `\r` goes with it only as `\r\n`; a bare `\r` ending
+  // the text stays in its line.
+  while (pos < text.size()) {
+    const usize nl = text.find('\n', pos);
+    std::string_view raw_line =
+        text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+    pos = (nl == std::string_view::npos) ? text.size() : nl + 1;
+    if (nl != std::string_view::npos && raw_line.ends_with('\r')) raw_line.remove_suffix(1);
+
+    // `str::trim` is Unicode's white space, as `switches::detail::trimmed` is.
+    const std::string_view trimmed = switches::detail::trimmed(raw_line);
+    const std::string_view code = switches::detail::trimmed(trimmed.substr(0, trimmed.find_first_of(";#")));
+    if (!code.empty() && code.front() != '[') {
+      if (const usize eq = code.find('='); eq != std::string_view::npos) {
+        if (matches_target(switches::detail::trimmed(code.substr(0, eq)))) {
+          if (!replaced) {
+            out_lines.push_back(std::format("{} = {}", key, value));
+            replaced = true;
+          }
+          continue;
+        }
+      }
+    }
+    out_lines.emplace_back(raw_line);
+  }
+
+  if (!replaced) {
+    if (out_lines.empty()) {
+      out_lines.emplace_back(
+          "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)");
+    }
+    out_lines.push_back(std::format("{} = {}", key, value));
+  }
+
+  std::string joined;
+  for (usize i = 0; i < out_lines.size(); ++i) {
+    if (i > 0) joined.append(eol);
+    joined.append(out_lines[i]);
+  }
+  joined.append(eol);
+  return joined;
+}
+
+namespace {
+
+#ifdef _WIN32
+std::string win_error(DWORD code) {
+  return std::system_category().message(static_cast<int>(code));
+}
+#endif
+
+}  // namespace
+
+std::expected<void, std::string> save_atomic(const Path& path, std::string_view text) {
+  std::error_code ec;
+  const Path parent = path.parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      return std::unexpected(std::format("create_directories failed: {}", ec.message()));
+    }
+  }
+  Path tmp = path;
+  tmp.replace_extension(".ini.new");
+  // The temp is made here or not at all: a file (or link) already at its name is another
+  // writer's, or one left behind, and is not opened, written or removed.
+#ifdef _WIN32
+  const HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    const DWORD err = GetLastError();
+    return std::unexpected(std::format("failed to create {}: {}", tmp.string(), win_error(err)));
+  }
+  bool written = true;
+  DWORD err = 0;
+  for (std::string_view rest = text; written && !rest.empty();) {
+    DWORD wrote = 0;
+    const DWORD ask = static_cast<DWORD>(std::min<usize>(rest.size(), 1u << 30));
+    written = WriteFile(file, rest.data(), ask, &wrote, nullptr) != 0;
+    if (!written) err = GetLastError();
+    rest.remove_prefix(wrote);
+  }
+  if (!CloseHandle(file) && written) {
+    written = false;
+    err = GetLastError();
+  }
+  if (!written) {
+    DeleteFileW(tmp.c_str());
+    return std::unexpected(std::format("failed to write {}: {}", tmp.string(), win_error(err)));
+  }
+  if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    err = GetLastError();
+    DeleteFileW(tmp.c_str());
+    return std::unexpected(std::format("failed to rename {} into place: {}", tmp.string(), win_error(err)));
+  }
+#else
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  if (fd < 0) {
+    return std::unexpected(std::format("failed to create {}: {}", tmp.string(), std::strerror(errno)));
+  }
+  int err = 0;
+  for (std::string_view rest = text; !rest.empty();) {
+    const ssize_t wrote = ::write(fd, rest.data(), rest.size());
+    if (wrote < 0) {
+      if (errno == EINTR) continue;
+      err = errno;
+      break;
+    }
+    rest.remove_prefix(static_cast<usize>(wrote));
+  }
+  if (::close(fd) != 0 && err == 0) err = errno;
+  if (err != 0) {
+    ::unlink(tmp.c_str());
+    return std::unexpected(std::format("failed to write {}: {}", tmp.string(), std::strerror(err)));
+  }
+  if (::rename(tmp.c_str(), path.c_str()) != 0) {
+    err = errno;
+    ::unlink(tmp.c_str());
+    return std::unexpected(std::format("failed to rename {} into place: {}", tmp.string(), std::strerror(err)));
+  }
+#endif
+  return {};
 }
 
 }  // namespace larp::hle::gameinput::controls
