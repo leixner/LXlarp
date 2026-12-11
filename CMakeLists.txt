@@ -183,7 +183,7 @@ target_sources(larp_gpu PRIVATE src/gpu/shader_cache.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_manifest_win.cpp>)
 target_link_libraries(larp_gpu PUBLIC larp_shader larp_pipeline)
 # The leaves the release added and what is ported after them (design/PROGRESS.md rows 17t on).
-target_sources(larp_gpu PRIVATE src/gpu/output_mode.cpp src/gpu/dof.cpp src/gpu/submitzones.cpp
+target_sources(larp_gpu PRIVATE src/gpu/output_mode.cpp src/gpu/dof.cpp src/gpu/submitzones.cpp src/gpu/halves.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/hdr_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/hud_layout_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/tdr_win.cpp>
@@ -693,6 +693,8 @@ if(LARP_TESTS)
   # larp-gpu's memory-management cluster.
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardmem_test.cpp)
   # larp-gpu: draw.rs.
+  # halves.rs: unsigned twins of 16-bit buffer views.
+  target_sources(larp_unit PRIVATE tests/unit/gpu/halves_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/fsr_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/fsrfg_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlss_test.cpp)
