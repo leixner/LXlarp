@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "larp/gpu/bvh.h"
+#include "larp/gpu/host_list.h"
 
 namespace larp::gpu::rt {
 
@@ -291,6 +292,7 @@ void copied(usize list, u64 dest, u64 source, u32 mode) {
         return;
       }
       const u32 how = compact ? kCopyCompact : kCopyClone;
+      l->note_rt_write();
       if (g_calls.noted_barrier != nullptr) g_calls.noted_barrier(l);
       const bool copy_positions = from_range && range;
       // The destination and the positions' pool too: the targeted barrier on
@@ -533,6 +535,10 @@ void record(usize list, std::vector<Job> jobs, bool rehydrate) {
     for (const auto& [copy, at, len] : copies) {
       if (g_calls.refresh != nullptr) g_calls.refresh(l, copy, at, len);
     }
+    // The builds write structures and the positions' pool (upstream #5507). Noted here, ahead of record_jobs, where
+    // the Rust notes inside record_jobs after its early returns (no descriptions, no scratch): inert while rt-7's
+    // record_jobs is null, and it only orders more than needed once it lands. Move it into record_jobs then.
+    if (g_calls.record_jobs != nullptr) l->note_rt_write();
     const bool passes = g_calls.record_jobs != nullptr && g_calls.record_jobs(*ready, l, std::move(jobs), rehydrate);
     // Our passes set the compute root signature and pipeline.
     if (passes && g_calls.host_compute_lost != nullptr) g_calls.host_compute_lost(state);
