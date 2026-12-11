@@ -252,6 +252,14 @@ void reset() {
   }
   g_placed_since.store(0, std::memory_order_relaxed);
   g_by_budget.store(0, std::memory_order_release);
+  {
+    const std::lock_guard lock(g_pressure_lock);
+    g_pressure = Pressure{};
+    g_refused_seen = 0;
+  }
+  g_band_calls.store(0, std::memory_order_relaxed);
+  g_pressure_level.store(0, std::memory_order_relaxed);
+  g_pressure_frame.store(~u64{0}, std::memory_order_relaxed);
 }
 
 }  // namespace detail

@@ -301,7 +301,7 @@ void protect_views(Guards& g, usize from, usize to) {
       protect_run(g, run.from, run.to);
       continue;
     }
-    if (said.fetch_add(1, kRelaxed) < 4 && g_calls.warn != nullptr)
+    if (said.load(kRelaxed) < 4 && g_calls.warn != nullptr && said.fetch_add(1, kRelaxed) < 4)
       g_calls.warn(std::format("write watch: {:#x}..{:#x} is committed and no view, left unguarded (in a run to guard "
                                "{:#x}..{:#x}; said 4 times)",
                                run.from * kBlock, run.to * kBlock, from * kBlock, to * kBlock));
@@ -700,6 +700,7 @@ std::vector<PieceRun> block_runs(usize from, usize to, std::span<const PieceRun>
   if (from >= to) return out;
   std::vector<Piece> kinds(to - from, Piece::Hole);
   for (const PieceRun& r : regions) {
+    if (r.from >= r.to) continue;
     const usize a = std::max(r.from / kBlock, from);
     const usize b = std::min(div_ceil(r.to, kBlock), to);
     for (usize block = a; block < b; ++block) kinds[block - from] = std::max(kinds[block - from], r.kind);
