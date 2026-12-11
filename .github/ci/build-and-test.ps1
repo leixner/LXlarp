@@ -30,8 +30,10 @@ function Invoke-InVs([string]$command) {
 if ($all -or $BuildOnly) {
   $cacheArgs = ''
   if ($UseSccache) {
-    # sccache cannot cache MSVC /Zi (shared PDB via mspdbsrv); embed debug info (/Z7) per object instead.
+    # sccache cannot cache MSVC /Zi (shared PDB via mspdbsrv) and misparses /d1trimfile: as a second input file;
+    # embed debug info (/Z7) per object and disable /d1trimfile in cached CI Debug test builds.
     $cacheArgs = ('-DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded ' +
+                  '-DLARP_TRIM_FILE=OFF ' +
                   '-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ')
   }
   Invoke-InVs ("cmake -S `"$src`" -B `"$Bin`" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl " +
