@@ -142,7 +142,8 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/loader/vehicle_notch_win.cpp>)
 target_link_libraries(larp_loader PUBLIC larp_pe PRIVATE Zydis $<$<PLATFORM_ID:Windows>:ntdll>)
 
 # larp-gpu: the graphics layer (pure parts so far).
@@ -566,6 +567,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/vehicle_notch_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
     tests/unit/hle/hle2_test.cpp
