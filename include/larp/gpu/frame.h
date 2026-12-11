@@ -40,6 +40,7 @@ struct FrameHooks {
   void (*pressure_tick)(u64 frame) = nullptr;  // larp_gpu::cardmem::pressure_tick (upstream #5690)
 };
 void set_frame_hooks(const FrameHooks& hooks) noexcept;
+[[nodiscard]] FrameHooks frame_hooks() noexcept;
 
 // Device methods (slots 0x270-0x288). `self` and the lists are unused.
 // A frame every `length` microseconds (0: a sixtieth). The period is how many

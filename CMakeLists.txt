@@ -346,6 +346,7 @@ target_sources(larp_gpu PRIVATE src/gpu/mfg.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_perf_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/reflex_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/ffx_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/gpu/stall_win.cpp>
   )  # larp_gpu: presentation
 # The overlay's text beyond its own font and the small performance panel are drawn with GDI; F9 is polled.
 target_link_libraries(larp_gpu PUBLIC $<$<PLATFORM_ID:Windows>:gdi32> $<$<PLATFORM_ID:Windows>:user32>)
@@ -693,6 +694,9 @@ if(LARP_TESTS)
   # larp-gpu's memory-management cluster.
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardmem_test.cpp)
   # larp-gpu: draw.rs.
+  target_sources(larp_unit PRIVATE tests/unit/gpu/draw_test.cpp tests/unit/gpu/draw_copies_test.cpp tests/unit/gpu/draw_set_test.cpp tests/unit/gpu/draw_prep_test.cpp tests/unit/gpu/draw_ready_test.cpp tests/unit/gpu/draw_lists_test.cpp tests/unit/gpu/draw_tables_test.cpp tests/unit/gpu/draw_entries_test.cpp tests/unit/gpu/draw_heap_test.cpp tests/unit/gpu/draw_roots_test.cpp tests/unit/gpu/draw_bind_test.cpp tests/unit/gpu/draw_dispatch_test.cpp)
+  # stall.rs: what our threads wait for when the title stops making frames.
+  target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/stall_test.cpp>)
   target_sources(larp_unit PRIVATE tests/unit/gpu/fsr_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/fsrfg_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlss_test.cpp)
