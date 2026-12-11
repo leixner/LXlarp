@@ -428,6 +428,9 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
       case Plan::Mirrored: copy = mirrored(key.first, bytes); break;
     }
     if (!copy) return nullptr;
+    // Joins card_dirty's walk before it is published as the entry's copy: a sweep after the publication cannot miss
+    // what is written to it at once. One that loses its race below is dropped and pruned (upstream #5561).
+    if (copy->card) card_joined(copy);
     bool no_memory = false;
     for (;;) {
       auto table = detail::buffers_mut();
@@ -483,7 +486,6 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
         no_upload(*copy);
       }
       if (old && g_hooks.retire) g_hooks.retire(std::move(old));
-      if (copy->card) card_joined(copy);
       note_small(*copy);
       return copy;
     }
