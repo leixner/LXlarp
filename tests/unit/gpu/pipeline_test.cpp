@@ -6,13 +6,19 @@
 
 #include <d3d12.h>
 
+#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -772,6 +778,120 @@ TEST(gpu_pipeline_title_samplers_are_distinct) {
   CHECK(sm::detail::words(s) == sm::kTitle[18]);
   // Where the order does not matter nothing is added to a blob's name.
   CHECK(sm::identity() == "unordered" && sm::places(nullptr, std::span(&s, 1)).empty() && !sm::take_run_own());
+}
+
+// The sampler `w` describes (samplers.rs tests' `sampler`).
+static shader::emit::StaticSampler sampler_of(const pl::samplers::Words& w) {
+  shader::emit::StaticSampler s;
+  s.filter = w[0];
+  s.address = {w[1], w[2], w[3]};
+  s.mip_lod_bias = std::bit_cast<f32>(w[4]);
+  s.max_anisotropy = w[5];
+  s.comparison = w[6];
+  s.border = w[7];
+  s.min_lod = std::bit_cast<f32>(w[8]);
+  s.max_lod = std::bit_cast<f32>(w[9]);
+  return s;
+}
+
+static std::vector<u8> concat_bytes(std::initializer_list<std::span<const u8>> parts) {
+  std::vector<u8> out;
+  for (const auto part : parts) out.insert(out.end(), part.begin(), part.end());
+  return out;
+}
+
+static std::span<const u8> le_bytes(const u32& v) { return {reinterpret_cast<const u8*>(&v), 4}; }
+
+static std::span<const u8> text_bytes(std::string_view t) { return {reinterpret_cast<const u8*>(t.data()), t.size()}; }
+
+// A blob's name under one root signature and `places` (samplers.rs tests' `named`).
+static std::string named_with(std::span<const u8> places) {
+  const std::vector<u8> root = concat_bytes({text_bytes("a serialized root signature"), places});
+  const std::span<const u8> code[] = {text_bytes("code")};
+  return pl::blobs::name("compute", root, code, "");
+}
+
+// Upstream #2206: a blob written by larp 1.2.2 to 1.2.6-rc.1 was named by "sampler places" and
+// the places alone. With the generation after the tag the same root signature names another
+// blob, so those are never read; a blob with no static samplers keeps its name.
+TEST(gpu_pipeline_sampler_generation_passes_over_earlier_blobs) {
+  namespace sm = pl::samplers;
+  for (const u32 place : {0u, 1u, 7u, 24u}) {
+    const std::vector<u8> before = concat_bytes({text_bytes("sampler places"), le_bytes(place)});
+    const sm::detail::Place one[] = {{place, std::nullopt}};
+    const std::vector<u8> now = sm::detail::encode(one);
+    // The generation as a literal: a C++-only change of kGeneration from the Rust's GENERATION = 1 shows here.
+    const u32 generation = 1;
+    CHECK(sm::kGeneration == generation);
+    CHECK(now == concat_bytes({text_bytes("sampler places"), le_bytes(generation), le_bytes(place)}));
+    CHECK(now != before);
+    CHECK(named_with(now) != named_with(before));
+  }
+  const sm::detail::Place two[] = {{3, std::nullopt}, {5, std::nullopt}};
+  const u32 three = 3, five = 5;
+  CHECK(sm::detail::encode(two) != concat_bytes({text_bytes("sampler places"), le_bytes(three), le_bytes(five)}));
+  const sm::detail::Place own[] = {{3, std::array<u64, 2>{9, 0}}};
+  CHECK(sm::detail::encode(own).size() == 14 + 4 + 4 + 16);
+  CHECK(sm::detail::encode({}).empty());
+  CHECK(named_with({}) == named_with(sm::detail::encode({})));
+}
+
+// `places` without a device, on the list `prime` makes: every listed sampler gets its index
+// after the generation, so its blob is named apart from 1.2.2 to 1.2.6-rc.1; one not listed is
+// made once, appended, and named with this run's number; no samplers, no bytes.
+TEST(gpu_pipeline_sampler_places_encode_title_and_unlisted_with_generation) {
+  namespace sm = pl::samplers;
+  const auto tag = [](std::initializer_list<u32> places) {
+    std::vector<u8> bytes = concat_bytes({text_bytes("sampler places"), le_bytes(sm::kGeneration)});
+    for (const u32& p : places) {
+      const auto b = le_bytes(p);
+      bytes.insert(bytes.end(), b.begin(), b.end());
+    }
+    return bytes;
+  };
+  const std::array<u64, 2> run_id = {0x0011'2233'4455'6677ull, 0x0123'4567'89ab'cdefull};
+  int runs = 0, made_now = 0;
+  const auto run = [&] {
+    ++runs;
+    return run_id;
+  };
+  bool unexpected = false;
+  const auto never = [&](const sm::Words&) { unexpected = true; };
+  std::vector<sm::Words> made(sm::kTitle.begin(), sm::kTitle.end());
+
+  for (u32 i = 0; i < sm::kTitle.size(); ++i) {
+    const auto s = sampler_of(sm::kTitle[i]);
+    const std::vector<u8> now = sm::detail::places_in(made, std::span(&s, 1), run, [&](const sm::Words&) { ++made_now; });
+    const std::vector<u8> before = concat_bytes({text_bytes("sampler places"), le_bytes(i)});
+    CHECK(now == tag({i}));
+    CHECK(named_with(now) != named_with(before));
+  }
+  const shader::emit::StaticSampler pair[] = {sampler_of(sm::kTitle[3]), sampler_of(sm::kTitle[5])};
+  const std::vector<u8> two = sm::detail::places_in(made, pair, run, never);
+  CHECK(two == tag({3, 5}));
+  const u32 three = 3, five = 5;
+  CHECK(named_with(two) != named_with(concat_bytes({text_bytes("sampler places"), le_bytes(three), le_bytes(five)})));
+  CHECK(runs == 0 && made_now == 0 && made.size() == sm::kTitle.size());
+
+  sm::Words other = sm::kTitle[0];
+  other[4] = std::bit_cast<u32>(0.25f);
+  const shader::emit::StaticSampler mixed[] = {sampler_of(sm::kTitle[2]), sampler_of(other)};
+  const std::vector<u8> first = sm::detail::places_in(made, mixed, run, [&](const sm::Words& w) {
+    CHECK(w == other);
+    ++made_now;
+  });
+  std::vector<u8> own = tag({2, static_cast<u32>(sm::kTitle.size())});
+  const auto* id = reinterpret_cast<const u8*>(run_id.data());
+  own.insert(own.end(), id, id + 16);
+  CHECK(first == own);
+  CHECK(runs == 1 && made_now == 1 && made.size() == sm::kTitle.size() + 1 && made[sm::kTitle.size()] == other);
+  const std::vector<u8> again = sm::detail::places_in(made, mixed, run, never);
+  CHECK(again == first);
+  CHECK(runs == 2 && made.size() == sm::kTitle.size() + 1);
+
+  const std::vector<u8> none = sm::detail::places_in(made, {}, run, never);
+  CHECK(none.empty() && runs == 2);
+  CHECK(!unexpected);
 }
 
 // ---- pipeline/manifest.rs ----
@@ -1756,4 +1876,229 @@ TEST(gpu_pipeline_make_queue_lanes_and_makers) {
     CHECK(w->needs_blob_only(pressed) &&
           pl::manifest::warm_decision(pl::manifest::Mode::On, true, true, true) == pl::manifest::Warm::Skip);
   }
+}
+
+// ---- Upstream #3740 (make.rs): two pipeline workers in play ----
+
+TEST(gpu_pipeline_in_play_the_extra_workers_leave_only_after_the_render_phases) {
+  namespace d = pl::make::detail;
+  CHECK(d::in_play_workers_for(1) == 1 && d::in_play_workers_for(2) == 2 && d::in_play_workers_for(9) == 2);
+  // With LARP_PRELOAD_THREADS=high the in-play count is capped all the same.
+  CHECK(d::in_play_workers_for(12) == 2 && d::in_play_workers_for(24) == 2);
+  // While holding: all stay.
+  CHECK(!d::leaves_for_phase(11, 9, 2, true, false) && !d::leaves_for_phase(11, 9, 2, true, true));
+  // During the world's load: 0 to 8 stay, 9 on leave.
+  CHECK(!d::leaves_for_phase(2, 9, 2, false, false) && !d::leaves_for_phase(8, 9, 2, false, false));
+  CHECK(d::leaves_for_phase(9, 9, 2, false, false));
+  // In play: only 0 and 1 stay.
+  CHECK(!d::leaves_for_phase(0, 9, 2, false, true) && !d::leaves_for_phase(1, 9, 2, false, true));
+  CHECK(d::leaves_for_phase(2, 9, 2, false, true) && d::leaves_for_phase(8, 9, 2, false, true));
+}
+
+TEST(gpu_pipeline_sleeping_extra_workers_leave_at_the_phase_change_with_no_work) {
+  namespace d = pl::make::detail;
+  std::mutex mu;
+  std::condition_variable available;
+  std::deque<u32> queue;
+  std::atomic<bool> phases_done{false}, stop_all{false};
+  std::atomic<usize> entered{0};
+  std::mutex retired_mu;
+  std::vector<usize> retired;
+  std::atomic<bool> claimed_any{false};
+  std::vector<std::thread> workers;
+  for (usize idx = 0; idx < 6; ++idx) {
+    workers.emplace_back([&, idx] {
+      entered.fetch_add(1);
+      const std::optional<u32> claimed = d::wait_or_retire(
+          mu, available,
+          [&] {
+            return stop_all.load(std::memory_order_acquire) ||
+                   d::leaves_for_phase(idx, 6, 2, false, phases_done.load(std::memory_order_acquire));
+          },
+          [&]() -> std::optional<u32> {
+            if (queue.empty()) return std::nullopt;
+            const u32 v = queue.front();
+            queue.pop_front();
+            return v;
+          });
+      if (claimed) claimed_any = true;
+      if (idx >= 2) {
+        const std::lock_guard g(retired_mu);
+        retired.push_back(idx);
+      }
+    });
+  }
+  while (entered.load() < 6) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  // The phase changes with no work queued after it: workers 2 to 5 wake and leave.
+  d::publish_phase_flag(mu, available, phases_done, true);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  for (;;) {
+    usize n;
+    {
+      const std::lock_guard g(retired_mu);
+      n = retired.size();
+    }
+    if (n == 4 || std::chrono::steady_clock::now() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  d::publish_phase_flag(mu, available, stop_all, true);
+  for (std::thread& t : workers) t.join();
+  std::sort(retired.begin(), retired.end());
+  CHECK((retired == std::vector<usize>{2, 3, 4, 5}));
+  CHECK(!claimed_any.load());
+}
+
+TEST(gpu_pipeline_workers_in_play_cap_is_off_unless_one_or_on) {
+  namespace d = pl::make::detail;
+  for (const std::string_view on : {"1", "on", "ON", " On\r\n", "\t1 "}) CHECK(d::parse_workers_in_play_cap(on));
+  for (const std::string_view off : {"", "0", "off", "yes", "true", "2", "o n", "11"})
+    CHECK(!d::parse_workers_in_play_cap(off));
+  CHECK(!d::parse_workers_in_play_cap(std::nullopt));
+}
+
+// Upstream's hold_release_retires_hold_only_workers_so_notify_one_never_strands_work: at the hold's release the
+// hold-only workers (3 to 5 of steady 3) leave at once, so a single item told with notify_one afterwards is claimed by a
+// steady worker, never taken by a leaving one and left in the queue.
+TEST(gpu_pipeline_hold_release_retires_hold_only_workers_so_notify_one_never_strands_work) {
+  namespace d = pl::make::detail;
+  std::mutex mu;
+  std::condition_variable available;
+  std::deque<u32> queue;
+  std::atomic<bool> holding{true}, stop_all{false};
+  std::atomic<usize> entered{0};
+  std::mutex log_mu;
+  std::vector<usize> retired;
+  std::vector<std::pair<usize, u32>> claimed;
+  std::vector<std::thread> workers;
+  for (usize idx = 0; idx < 6; ++idx) {
+    workers.emplace_back([&, idx] {
+      entered.fetch_add(1);
+      for (;;) {
+        const std::optional<u32> item = d::wait_or_retire(
+            mu, available,
+            [&] {
+              return stop_all.load(std::memory_order_acquire) ||
+                     d::leaves_for_phase(idx, 3, 2, holding.load(std::memory_order_acquire), false);
+            },
+            [&]() -> std::optional<u32> {
+              if (queue.empty()) return std::nullopt;
+              const u32 v = queue.front();
+              queue.pop_front();
+              return v;
+            });
+        if (!item) break;
+        const std::lock_guard g(log_mu);
+        claimed.emplace_back(idx, *item);
+      }
+      if (idx >= 3) {
+        const std::lock_guard g(log_mu);
+        retired.push_back(idx);
+      }
+    });
+  }
+  while (entered.load() < 6) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  d::publish_phase_flag(mu, available, holding, false);
+  const auto wait_for = [&](auto done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+      {
+        const std::lock_guard g(log_mu);
+        if (done()) return true;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  CHECK(wait_for([&] { return retired.size() == 3; }));
+  {
+    const std::lock_guard g(mu);
+    queue.push_back(42);
+    available.notify_one();
+  }
+  CHECK(wait_for([&] { return claimed.size() == 1; }));
+  d::publish_phase_flag(mu, available, stop_all, true);
+  for (std::thread& t : workers) t.join();
+  std::sort(retired.begin(), retired.end());
+  CHECK((retired == std::vector<usize>{3, 4, 5}));
+  REQUIRE(claimed.size() == 1);
+  CHECK(claimed[0].first < 3 && claimed[0].second == 42u);
+}
+
+TEST(gpu_pipeline_a_burst_after_the_phase_change_goes_to_the_in_play_workers_only) {
+  namespace d = pl::make::detail;
+  std::mutex mu;
+  std::condition_variable available;
+  std::deque<u32> queue;
+  std::atomic<bool> phases_done{false}, stop_all{false};
+  std::atomic<usize> entered{0};
+  std::mutex claims_mu;
+  std::vector<std::pair<usize, u32>> claims;
+  std::vector<std::thread> workers;
+  for (usize idx = 0; idx < 6; ++idx) {
+    workers.emplace_back([&, idx] {
+      entered.fetch_add(1);
+      for (;;) {
+        const std::optional<u32> item = d::wait_or_retire(
+            mu, available,
+            [&] {
+              return stop_all.load(std::memory_order_acquire) ||
+                     d::leaves_for_phase(idx, 6, 2, false, phases_done.load(std::memory_order_acquire));
+            },
+            [&]() -> std::optional<u32> {
+              if (queue.empty()) return std::nullopt;
+              const u32 v = queue.front();
+              queue.pop_front();
+              return v;
+            });
+        if (!item) return;
+        const std::lock_guard g(claims_mu);
+        claims.emplace_back(idx, *item);
+      }
+    });
+  }
+  while (entered.load() < 6) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  // The phase changes, then a burst comes, one item at a time as the queue wakes one worker for each.
+  d::publish_phase_flag(mu, available, phases_done, true);
+  for (u32 i = 0; i < 32; ++i) {
+    {
+      const std::lock_guard g(mu);
+      queue.push_back(i);
+    }
+    available.notify_one();
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  for (;;) {
+    usize n;
+    {
+      const std::lock_guard g(claims_mu);
+      n = claims.size();
+    }
+    if (n == 32 || std::chrono::steady_clock::now() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  d::publish_phase_flag(mu, available, stop_all, true);
+  for (std::thread& t : workers) t.join();
+  CHECK(claims.size() == 32);
+  CHECK(std::ranges::all_of(claims, [](const auto& c) { return c.first < 2; }));
+}
+
+// The real `places` (not only `places_in`): a sampler at a place that is not its kTitle index makes the name this
+// run's own, which `take_run_own` reports once; a title sampler at its own index does not.
+TEST(gpu_pipeline_sampler_places_marks_a_run_own_name) {
+  namespace sm = pl::samplers;
+  (void)sm::take_run_own();
+  sm::detail::use_made(std::vector<sm::Words>{sm::kTitle[3], sm::kTitle[1]});
+  const shader::emit::StaticSampler moved = sampler_of(sm::kTitle[3]);
+  const shader::emit::StaticSampler kept = sampler_of(sm::kTitle[1]);
+  CHECK(sm::identity() == "this run's places");
+  const std::vector<u8> title = sm::places(nullptr, std::span(&kept, 1));
+  CHECK(title.size() == 14 + 4 + 4 && !sm::take_run_own());
+  const std::vector<u8> own = sm::places(nullptr, std::span(&moved, 1));
+  CHECK(own.size() == 14 + 4 + 4 + 16);
+  CHECK(sm::take_run_own() && !sm::take_run_own());
+  sm::detail::use_made(std::nullopt);
+  CHECK(sm::identity() == "unordered");
 }

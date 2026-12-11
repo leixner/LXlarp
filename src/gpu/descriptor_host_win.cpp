@@ -525,6 +525,8 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
   }
   const u64 width = on_grid ? grid_bytes : shadow_host_shape(shadow).first;
   const u64 unit = window ? 4 : element;
+  // A typed view reaches a little past its last element, as on the console (kViewSlack).
+  if (!window) buffer.NumElements = with_slack(buffer.NumElements, unit);
   buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
   const u64 first = buffer.FirstElement;
   const u32 count = buffer.NumElements, stride = buffer.StructureByteStride;
@@ -608,6 +610,8 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
   }
   buffer.CounterOffsetInBytes = 0;
   const u64 unit = window ? 4 : element;
+  // A typed view reaches a little past its last element, as on the console (kViewSlack).
+  if (!window) buffer.NumElements = with_slack(buffer.NumElements, unit);
   buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
   const u64 first = buffer.FirstElement;
   const u32 count = buffer.NumElements, stride = buffer.StructureByteStride;
@@ -716,7 +720,8 @@ Kept::~Kept() {
   if (resource_ != nullptr) resource_->Release();
 }
 
-Shifts::Shifts(u32* card) : card_(card), held_(new std::atomic<u8>[kSlotStridesCount]()) {}
+Shifts::Shifts(u32* card, std::shared_ptr<void> owner)
+    : owner_(std::move(owner)), card_(card), held_(new std::atomic<u8>[kSlotStridesCount]()) {}
 
 void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept {
   if (shifts == nullptr || index >= kSlotStridesCount) return;
@@ -1514,7 +1519,9 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
     hh.strides_data_ = reinterpret_cast<u32*>(strides_data);
   u8* shifts_data = nullptr;
   if (table("raw view shifts by view heap slot", hh.shifts_buffer_, hh.shifts_gpu_, shifts_data))
-    hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data));
+    // The table holds a reference of its own to the buffer (upstream #5488).
+    hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data),
+                                          std::make_shared<Kept>(hh.shifts_buffer_.get()));
   // A view heap: [0, count) the title's, `title_null` null, the single
   // slots, the staged views, null to the end.
   hh.count_ = fitted;

@@ -4,7 +4,10 @@
 #include <windows.h>
 #include <d3d12.h>
 
+#include <array>
 #include <cstdio>
+#include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -326,4 +329,39 @@ TEST(gpu_stage_a_staged_view_on_the_host) {
   st::set_stage_hooks({});
   dh::set_host_hooks({});
   ds::detail::reset();
+}
+
+// Upstream #3986 (stage.rs sweep_incremental_cursor_sweeps_quarter_and_wraps_cleanly): one sweep
+// looks at a quarter of a table's allocated pages from where the last stopped, wrapping past
+// the last page; with none allocated it looks at none and the cursor stays.
+TEST(gpu_stage_sweep_takes_a_quarter_of_the_pages_and_wraps) {
+  constexpr usize kPages = usize{1} << 10;
+  auto flags = std::make_unique<std::array<bool, kPages>>();
+  const auto window = [&](usize cursor) { return st::detail::sweep_window(*flags, cursor); };
+  const auto none = window(0);
+  CHECK(none.pages.empty() && none.next == 0);
+  CHECK(window(17).next == 17);
+
+  // 8 sparse pages, the last included: 2 a sweep, 4 sweeps for all, then back at 0.
+  for (const usize p : {usize{0}, usize{3}, usize{7}, usize{15}, usize{31}, usize{64}, usize{512}, kPages - 1})
+    (*flags)[p] = true;
+  const std::vector<std::vector<usize>> batches = {{0, 3}, {7, 15}, {31, 64}, {512, kPages - 1}};
+  usize cursor = 0;
+  for (const auto& expected : batches) {
+    const auto w = window(cursor);
+    CHECK(w.pages == expected);
+    cursor = w.next;
+  }
+  CHECK(cursor == 0);
+  // The next sweep starts at 0 again and stops after page 3.
+  const auto again = window(cursor);
+  CHECK((again.pages == std::vector<usize>{0, 3}) && again.next == 4);
+  // One page: it alone, every time.
+  flags->fill(false);
+  (*flags)[9] = true;
+  const auto one = window(500);
+  CHECK((one.pages == std::vector<usize>{9}) && one.next == 10);
+  // Five pages: two a sweep (rounded up).
+  for (const usize p : {usize{1}, usize{2}, usize{3}, usize{4}}) (*flags)[p] = true;
+  CHECK(window(0).pages.size() == 2);
 }

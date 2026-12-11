@@ -393,6 +393,29 @@ struct ScanAt {
 [[nodiscard]] std::vector<std::vector<Range>> find_pieces(std::vector<ScanAt> scans);
 // Tests: the hooks gone, the counters zero, the noted snapshots and card copies forgotten.
 void copy_reset();
+// Upstream larp #5561. A copy joins `carded` (under `lock`), the copies dropped since let go first: a copy made by a
+// lookup that then lost its race is pruned instead of kept.
+template <class T>
+void note_carded_in(std::mutex& lock, std::vector<std::weak_ptr<T>>& carded, const std::shared_ptr<T>& copy) {
+  std::lock_guard guard(lock);
+  std::erase_if(carded, [](const std::weak_ptr<T>& weak) { return weak.expired(); });
+  carded.push_back(copy);
+}
+// card_dirty's walk of `carded`: each live copy's ranges as `take_dirty` takes them, joined; dropped copies let go.
+template <class T, class TakeDirty>
+[[nodiscard]] std::vector<std::pair<std::shared_ptr<T>, std::vector<Range>>> card_dirty_from(
+    std::mutex& lock, std::vector<std::weak_ptr<T>>& carded, TakeDirty&& take_dirty) {
+  std::vector<std::pair<std::shared_ptr<T>, std::vector<Range>>> out;
+  std::lock_guard guard(lock);
+  std::erase_if(carded, [&](const std::weak_ptr<T>& weak) {
+    std::shared_ptr<T> copy = weak.lock();
+    if (!copy) return true;
+    std::vector<Range> ranges = take_dirty(*copy);
+    if (!ranges.empty()) out.emplace_back(std::move(copy), joined(std::move(ranges)));
+    return false;
+  });
+  return out;
+}
 }  // namespace detail
 
 template <class Make>

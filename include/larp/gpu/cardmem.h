@@ -119,7 +119,7 @@ void texture_drop_placed() noexcept;
 [[nodiscard]] bool may_place(u64 bytes);
 // Whether the host copies of the title's alias pool share memory as the
 // title's resources share pages: on a card whose budget is under 10 GiB;
-// LARP_ALIAS_SHARE=1 or 0 says it for the run.
+// LARP_ALIAS_SHARE=1 or 0 (also true/on/yes or false/off/no) says it for the run.
 [[nodiscard]] bool share_pool();
 
 // What was given up and what went past the target, since the last line.
@@ -173,6 +173,9 @@ inline constexpr u64 kShareUnder = u64{10} << 30;
 // line()'s text: `blocks` is texheap::blocks(), `c` the counts taken.
 [[nodiscard]] std::string line_text(const std::optional<Figures>& figures, const hostmem::Account& a, u64 kept,
                                     const std::optional<std::array<u64, 3>>& blocks, const std::array<u64, kCounts>& c);
+// LARP_ALIAS_SHARE's value (none: unset): the switch words, any case, blanks around them ignored; none (the
+// budget decides) for unset, blank and any other value, the last with a warning (upstream larp #5653).
+[[nodiscard]] std::optional<bool> parse_alias_share(std::optional<std::string_view> value);
 // Forgets the frame's look and the alias pool's choice (tests).
 void reset();
 }  // namespace detail

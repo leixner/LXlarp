@@ -25,6 +25,7 @@ constexpr std::string_view kModule = "larp_gpu::dlssfg";
 
 std::atomic<const DlssfgCalls*> g_calls{nullptr};
 Once<bool> g_pace;
+Once<bool> g_no_camera;
 std::atomic<CameraSource> g_camera_source{nullptr};
 
 const DlssfgCalls& calls() { return dlssfg_calls(); }
@@ -140,6 +141,7 @@ void reset_for_tests() {
     s.fsr_runs.reset();
   }
   g_pace.reset_for_tests();
+  g_no_camera.reset_for_tests();
   s.asked.store(0, kRelaxed);
   s.asked_generator.store(0, kRelaxed);
   s.generated_each.store(0, kRelaxed);
@@ -589,6 +591,73 @@ std::optional<StreamlineProjection> StreamlineProjection::make(std::array<f32, 2
   p.fov = fov;
   p.aspect = static_cast<f32>(aspect);
   return p;
+}
+
+std::pair<std::optional<StreamlineCamera>, bool> streamline_camera(
+    const std::optional<std::optional<View>>& previous, const std::optional<View>& now) {
+  const bool anew = !previous || previous->has_value() != now.has_value();
+  if (!now) return {std::nullopt, anew};
+  return {StreamlineCamera{*now, previous ? *previous : std::nullopt}, anew};
+}
+
+StreamlineCameraConstants StreamlineCameraConstants::of(const StreamlineCamera* camera,
+                                                        const StreamlineProjection& projection) {
+  StreamlineCameraConstants fallback;
+  fallback.to_clip = projection.to_clip;
+  fallback.from_clip = projection.from_clip;
+  fallback.clip_to_prev_clip = kIdentity;
+  fallback.prev_clip_to_clip = kIdentity;
+  fallback.axes = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}}};
+  fallback.near_plane = projection.near_plane;
+  fallback.far_plane = projection.far_plane;
+  fallback.fov = projection.fov;
+  fallback.aspect = projection.aspect;
+  if (camera == nullptr) return fallback;
+  const View& view = camera->view;
+  const View& earlier = camera->earlier ? *camera->earlier : view;
+  StreamlineCameraConstants with;
+  with.to_clip = single(view.to_clip);
+  with.from_clip = single(view.from_clip);
+  with.clip_to_prev_clip = single(view.clip_to_clip_of(earlier));
+  with.prev_clip_to_clip = single(earlier.clip_to_clip_of(view));
+  with.axes = view.axes();
+  with.near_plane = view.near_plane;
+  with.far_plane = view.far_plane;
+  with.fov = view.fov;
+  with.aspect = view.aspect;
+  for (const F4* m : {&with.to_clip, &with.from_clip, &with.clip_to_prev_clip, &with.prev_clip_to_clip})
+    for (const auto& row : *m)
+      for (const f32 v : row)
+        if (!std::isfinite(v)) return fallback;
+  for (const auto& row : with.axes)
+    for (const f32 v : row)
+      if (!std::isfinite(v)) return fallback;
+  return with;
+}
+
+bool no_camera_said(std::optional<std::string_view> value) {
+  if (!value) return false;
+  std::string said(switches::detail::trimmed(*value));
+  for (char& ch : said)
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+  for (const std::string_view on : {"1", "on", "true", "yes"})
+    if (said == on) return true;
+  for (const std::string_view off : {"", "0", "off", "false", "no"})
+    if (said == off) return false;
+  log_text(Level::Warn, "larp_core::switch",
+           std::format("LARP_SLFG_NO_CAMERA: \"{}\" is not a switch word, read as on; use 1 or 0", *value));
+  return true;
+}
+
+bool streamline_without_camera() {
+  return g_no_camera.get_or_init([] {
+    const std::optional<std::string> v = env("LARP_SLFG_NO_CAMERA");
+    const bool on = no_camera_said(v ? std::optional<std::string_view>(*v) : std::nullopt);
+    if (on)
+      log_text(Level::Info, kModule,
+               "Streamline: the title's camera is not given to frame generation (LARP_SLFG_NO_CAMERA)");
+    return on;
+  });
 }
 
 }  // namespace larp::gpu::dlssfg

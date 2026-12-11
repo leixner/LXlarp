@@ -443,6 +443,10 @@ void use_pipeline_cache(Path dir);
 void feed_watchdog_at(usize at);
 // Whether the title is kept at its menu while its pipelines are made.
 [[nodiscard]] bool holding_input() noexcept;
+// The frame-rate line's window of `frames` frames had 500 draws a frame or more (gameplay), or fewer (make's
+// note_gameplay_frames, note_non_gameplay_window; upstream #2673).
+void note_gameplay_frames(u64 frames);
+void note_non_gameplay_window();
 // Holds the calling title thread until every queued pipeline is made.
 void wait_until_all_made();
 // The detour that calls `wait_until_all_made` is placed.
