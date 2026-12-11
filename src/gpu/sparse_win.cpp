@@ -20,6 +20,12 @@
 
 #include <d3d12.h>
 
+// host_adapter.h's adapter_memory, declared here: that header and host_memory.h each define a host::MemoryInfo of
+// their own, so the two cannot be included together.
+namespace larp::gpu::host {
+[[nodiscard]] u64 adapter_memory(void* adapter);
+}  // namespace larp::gpu::host
+
 namespace larp::gpu::sparse {
 
 namespace {
@@ -85,6 +91,10 @@ SparseCalls real_sparse_calls() {
   };
   c.env = [](const char* name) { return env::var(wide(name).c_str()); };
   c.on_wine = [] { return host::on_wine(); };
+  c.adapter_memory = []() -> u64 {
+    host::Host* h = host::host();
+    return h != nullptr ? host::adapter_memory(h->adapter) : 0;
+  };
   c.switch_on = switch_on;
   c.create_reserved = [](u64 width, u32 state) -> Created {
     ID3D12Device* d = device();
