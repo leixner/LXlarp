@@ -94,7 +94,7 @@ struct Plan {
 [[nodiscard]] Plan plan(std::span<const Line> lines, ChoiceOf choice_of);
 
 /// `text` without a verbatim prefix: `\\?\C:\x` is `C:\x`, `\\?\UNC\h\s` is `\\h\s`.
-[[nodiscard]] std::string strip_verbatim(std::string_view text);
+[[nodiscard]] std::wstring strip_verbatim(std::wstring_view text);
 /// `text` (UTF-8) in at most `width` characters, its end kept (`...` before it).
 [[nodiscard]] std::string shorten_tail(std::string_view text, usize width);
 

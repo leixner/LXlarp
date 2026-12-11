@@ -612,7 +612,7 @@ Path absolute_clean(const Path& path) {
   const Path p = path.empty() ? Path(L".") : path;
   Path abs = std::filesystem::absolute(p, ec);
   if (ec) abs = p;
-  return Path(std::filesystem::path(share::strip_verbatim(utf8(abs.lexically_normal()))).wstring());
+  return Path(share::strip_verbatim(abs.lexically_normal().native()));
 }
 
 // What the menu has now, as entries, every excluded key left out.

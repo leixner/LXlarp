@@ -166,9 +166,13 @@ TEST(settings_share_a_key_written_twice_counts_once_and_the_last_line_wins) {
 }
 
 TEST(settings_share_paths_are_clean_and_a_long_one_keeps_its_end) {
-  CHECK(share::strip_verbatim("\\\\?\\C:\\Games\\larp\\settings.ini") == "C:\\Games\\larp\\settings.ini");
-  CHECK(share::strip_verbatim("\\\\?\\UNC\\host\\share\\x.ini") == "\\\\host\\share\\x.ini");
-  CHECK(share::strip_verbatim("D:\\plain.ini") == "D:\\plain.ini");
+  CHECK(share::strip_verbatim(L"\\\\?\\C:\\Games\\larp\\settings.ini") == L"C:\\Games\\larp\\settings.ini");
+  CHECK(share::strip_verbatim(L"\\\\?\\UNC\\host\\share\\x.ini") == L"\\\\host\\share\\x.ini");
+  CHECK(share::strip_verbatim(L"D:\\plain.ini") == L"D:\\plain.ini");
+  // A folder whose name is not ASCII comes back as it went in (no trip through the ANSI code page).
+  CHECK(share::strip_verbatim(L"\\\\?\\C:\\Spiele\\L\u00e4rp\\\u30c6\\x.ini") == L"C:\\Spiele\\L\u00e4rp\\\u30c6\\x.ini");
+  CHECK(share::flag("ON") == std::optional<bool>(true) && share::flag("No") == std::optional<bool>(false));
+  CHECK(!share::flag("onn").has_value() && !share::flag("").has_value());
   CHECK(share::shorten_tail("short", 10) == "short");
   const std::string s = share::shorten_tail("C:\\Users\\someone\\AppData\\Local\\Game\\larp-settings-export.ini", 30);
   CHECK(s.size() == 30);

@@ -115,9 +115,17 @@ std::expected<std::vector<Line>, std::string> parse(std::string_view text) {
 }
 
 std::optional<bool> flag(std::string_view value) noexcept {
-  const std::string v = lower(value);
-  if (v == "1" || v == "on" || v == "true" || v == "yes") return true;
-  if (v == "0" || v == "off" || v == "false" || v == "no") return false;
+  // ASCII case folded in place: nothing allocated (it is noexcept).
+  const auto is = [&](std::string_view word) {
+    if (value.size() != word.size()) return false;
+    for (usize i = 0; i < word.size(); ++i) {
+      const char c = value[i] >= 'A' && value[i] <= 'Z' ? static_cast<char>(value[i] - 'A' + 'a') : value[i];
+      if (c != word[i]) return false;
+    }
+    return true;
+  };
+  if (is("1") || is("on") || is("true") || is("yes")) return true;
+  if (is("0") || is("off") || is("false") || is("no")) return false;
   return std::nullopt;
 }
 
@@ -197,10 +205,12 @@ Plan plan(std::span<const Line> lines, ChoiceOf choice_of) {
   return plan;
 }
 
-std::string strip_verbatim(std::string_view text) {
-  if (text.starts_with("\\\\?\\UNC\\")) return std::format("\\\\{}", text.substr(8));
-  if (text.starts_with("\\\\?\\")) return std::string(text.substr(4));
-  return std::string(text);
+// On the wide text, as the system gives it: no round trip through UTF-8 (or the ANSI code page) for a folder whose
+// name is not ASCII.
+std::wstring strip_verbatim(std::wstring_view text) {
+  if (text.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + std::wstring(text.substr(8));
+  if (text.starts_with(L"\\\\?\\")) return std::wstring(text.substr(4));
+  return std::wstring(text);
 }
 
 std::string shorten_tail(std::string_view text, usize width) {
