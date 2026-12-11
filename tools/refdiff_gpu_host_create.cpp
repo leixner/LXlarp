@@ -185,6 +185,8 @@ void install() {
   c.samplers_prime = [](ID3D12Device* device) { say(std::format("samplers prime {}", name(device))); };
   c.tdr_log = [] { say("tdr log"); };
   c.set_host_max_wave = [](u32 n) { say(std::format("set_host_max_wave {}", n)); };
+  // Upstream #2811: the vendor check reads the adapter of a real device; the Rust harness says nothing of it.
+  c.set_host_nvidia = [](ID3D12Device*) {};
   c.info_queue = [](ID3D12Device* device, void** out) {
     return made(std::format("cast info {}", name(device)), g_case.info, "info", out);
   };
