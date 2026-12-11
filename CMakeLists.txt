@@ -438,6 +438,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/mouse_win.cpp>
   src/hle/modules/gameinput/controls.cpp
   src/hle/modules/gameinput/bound_keys.cpp
+  $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/haptics_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/mapmouse_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/mousehook_win.cpp>
   src/hle/inputnames.cpp
@@ -742,6 +743,7 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/apps/ziplogs_test.cpp apps/larp/ziplogs.cpp)
   # `larp nv-profile` on a driver of the test's own: none reaches nvapi64.dll.
   target_sources(larp_unit PRIVATE tests/unit/apps/nvprofile_test.cpp apps/larp/nvprofile.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/hle/gameinput_haptics_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/slotfree_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardzones_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardzones_install_test.cpp)
