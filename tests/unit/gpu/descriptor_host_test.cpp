@@ -982,3 +982,27 @@ TEST(gpu_descriptor_host_default_and_unknown_stripe_modes_keep_the_original_mapp
   CK(ok);
   CK(dh::Stripes(1'000'000, 1).len() == 1024 && dh::Stripes(1'000'000, 2).len() == 16384);
 }
+
+// Upstream #5488: the shifts table keeps its buffer, so a holder of it past the host heap (stage's region) writes
+// into live memory, and the buffer goes with the table's last holder.
+TEST(gpu_descriptor_shifts_keep_their_buffer_alive) {
+  bool gone = false;
+  std::vector<u32> memory(dh::kSlotStridesCount, 0);
+  std::shared_ptr<void> owner(memory.data(), [&gone](void*) { gone = true; });
+  auto shifts = std::make_shared<dh::Shifts>(memory.data(), std::move(owner));
+  // The host heap lets go of its handle; stage's copy of the table lives on.
+  std::shared_ptr<dh::Shifts> region = shifts;
+  shifts.reset();
+  CK(!gone);
+  dh::write_shift(region.get(), 7, 8);
+  CK(memory[7] == 8);
+  // The same shift again is not written (a sentinel in the slot stays); another one is.
+  memory[7] = 0xDEADBEEF;
+  dh::write_shift(region.get(), 7, 8);
+  CK(memory[7] == 0xDEADBEEF);
+  dh::write_shift(region.get(), 7, 4);
+  CK(memory[7] == 4);
+  dh::write_shift(region.get(), dh::kSlotStridesCount, 4);  // past the table: nothing
+  region.reset();
+  CK(gone);
+}

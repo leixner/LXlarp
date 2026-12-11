@@ -720,7 +720,8 @@ Kept::~Kept() {
   if (resource_ != nullptr) resource_->Release();
 }
 
-Shifts::Shifts(u32* card) : card_(card), held_(new std::atomic<u8>[kSlotStridesCount]()) {}
+Shifts::Shifts(u32* card, std::shared_ptr<void> owner)
+    : owner_(std::move(owner)), card_(card), held_(new std::atomic<u8>[kSlotStridesCount]()) {}
 
 void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept {
   if (shifts == nullptr || index >= kSlotStridesCount) return;
@@ -1518,7 +1519,9 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
     hh.strides_data_ = reinterpret_cast<u32*>(strides_data);
   u8* shifts_data = nullptr;
   if (table("raw view shifts by view heap slot", hh.shifts_buffer_, hh.shifts_gpu_, shifts_data))
-    hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data));
+    // The table holds a reference of its own to the buffer (upstream #5488).
+    hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data),
+                                          std::make_shared<Kept>(hh.shifts_buffer_.get()));
   // A view heap: [0, count) the title's, `title_null` null, the single
   // slots, the staged views, null to the end.
   hh.count_ = fitted;

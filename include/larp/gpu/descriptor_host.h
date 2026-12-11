@@ -148,15 +148,22 @@ enum class FormatCount : u8 { OtherFamily, Views, LeftShape, LeftNotCastable };
 // out: the unlock of the lock its maker holds, at every view made. So a
 // dword is stored only when its slot's shift changes, and the table is never
 // read back.
+//
+// The table keeps its buffer (`owner`): stage's region holds a Shifts for
+// the run, past the host heap that made the buffer, and writes through
+// `card` (upstream larp #5488).
 class Shifts {
  public:
-  // Over the table mapped at `card`: kSlotStridesCount dwords of zero.
-  explicit Shifts(u32* card);
+  // Over the table mapped at `card`, kept alive by `owner`: kSlotStridesCount
+  // dwords of zero.
+  Shifts(u32* card, std::shared_ptr<void> owner);
   Shifts(const Shifts&) = delete;
   Shifts& operator=(const Shifts&) = delete;
 
  private:
   friend void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept;
+  // Declared first, so it goes last: the mapping outlives every use of card_.
+  std::shared_ptr<void> owner_;
   u32* card_;
   // The shift each dword holds (0, 4, 8 or 12).
   std::unique_ptr<std::atomic<u8>[]> held_;
