@@ -44,9 +44,21 @@ enum class Command : u8 {
   ZipLogs,
   NvProfile,
   Inspect,
+  Translate,
   Help,       // `--help`, `-h`, `help`
   Version,    // `--version`, `-V`
   NotPorted,  // a command of the Rust the C++ build does not have yet
+};
+
+// `larp translate [--validate] [--pipelines] [--list] [--jobs <N>] [PATHS]...`
+struct TranslateArgs {
+  std::vector<std::string> paths;
+  bool validate = false;
+  bool pipelines = false;
+  bool list = false;
+  std::optional<usize> jobs;
+
+  friend bool operator==(const TranslateArgs&, const TranslateArgs&) = default;
 };
 
 // `larp nv-profile`: without an option, the shader heap's size as the driver
@@ -88,6 +100,7 @@ struct Cli {
   RunArgs run;
   NvProfileArgs nv_profile;
   InspectArgs inspect;
+  TranslateArgs translate;
   // For NotPorted: the command as written.
   std::string name;
 };
