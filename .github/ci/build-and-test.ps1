@@ -1,12 +1,12 @@
 # CI's build and tests (.github/workflows/ci.yml); runs the same on a developer's machine:
-#   .github/ci/build-and-test.ps1 -Bin <build folder> [-BuildOnly | -Unit | -Refdiff]
+#   .github/ci/build-and-test.ps1 -Bin <build folder> [-BuildOnly | -Unit | -Refdiff] [-UseSccache]
 # With no switch it does all three. The build runs inside vcvars64 with the newest Windows SDK added
 # (as build.ps1 does), Debug, without the Rust GPU layer.
 #
 # larp_unit is run directly, not through ctest: a test that already fails on main is listed in
 # known-failures.txt and does not fail the job; any other failure does, and so does a run that ends
 # without its summary line (a crash). A listed test that passes is reported, so the list stays honest.
-param([Parameter(Mandatory)][string]$Bin, [switch]$BuildOnly, [switch]$Unit, [switch]$Refdiff)
+param([Parameter(Mandatory)][string]$Bin, [switch]$BuildOnly, [switch]$Unit, [switch]$Refdiff, [switch]$UseSccache)
 $ErrorActionPreference = 'Stop'
 $all = -not ($BuildOnly -or $Unit -or $Refdiff)
 $src = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -28,8 +28,14 @@ function Invoke-InVs([string]$command) {
 }
 
 if ($all -or $BuildOnly) {
+  $cacheArgs = ''
+  if ($UseSccache) {
+    # sccache cannot cache MSVC /Zi (shared PDB via mspdbsrv); embed debug info (/Z7) per object instead.
+    $cacheArgs = ('-DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded ' +
+                  '-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ')
+  }
   Invoke-InVs ("cmake -S `"$src`" -B `"$Bin`" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl " +
-               "-DLARP_RUST_GPU=OFF && cmake --build `"$Bin`" -- -k 0")  # -k 0: every failing file, not only the first
+               "$cacheArgs-DLARP_RUST_GPU=OFF && cmake --build `"$Bin`" -- -k 0")  # -k 0: every failing file, not only the first
 }
 
 if ($all -or $Unit) {
