@@ -4,7 +4,11 @@
 
 #include <intrin.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -358,16 +362,17 @@ struct State {
   // Gives back `n` slots from `at`: a page handed out as a one-page block
   // becomes a small page first, all of its slots handed out; a small page
   // emptied goes back, and takes 64 KiB from the title's count.
-  void unslot(const Locked& t, usize at, u32 n, std::string_view what) {
+  // Returns the longest run of free slots left in the page it touched.
+  detail::FreedSlots unslot(const Locked& t, usize at, u32 n, std::string_view what) {
     const std::optional<u32> page = page_of(at);
     if (!page) {
       breach(std::format("{}: {:#x} is outside the arena; nothing is given back", what, at));
-      return;
+      return {};
     }
     const u32 slot = static_cast<u32>((at - address(*page)) / kSlot);
     if (n == 0 || slot + n > 16 || at % kSlot != 0) {
       breach(std::format("{}: {} slots from {:#x} do not lie in one small page; nothing is given back", what, n, at));
-      return;
+      return {};
     }
     if (!smalls.contains(*page)) {
       const auto it = blocks.find(*page);
@@ -379,7 +384,7 @@ struct State {
         add(kMadeSmall, 1);
       } else {
         breach(std::format("{}: {} slots from {:#x}, a page that is no small page; nothing is given back", what, n, at));
-        return;
+        return {};
       }
     }
     Small s = smalls.at(*page);
@@ -388,7 +393,7 @@ struct State {
       breach(std::format("{}: {} slots from {:#x}, of which some were not handed out (page {:#06x}); nothing is "
                          "given back",
                          what, n, at, s.used));
-      return;
+      return {};
     }
     s.used = static_cast<u16>(s.used & ~mask);
     // The buffers whose memory lies in the slots have their pieces released,
@@ -397,7 +402,7 @@ struct State {
     if (g_hooks.rt_released != nullptr) g_hooks.rt_released(at, usize{n} << 12);
     if (s.used != 0) {
       set_small(*page, s);
-      return;
+      return detail::FreedSlots::single(s.gpu, longest_free(s.used).second);
     }
     index(*page, smalls.at(*page), false);
     smalls.erase(*page);
@@ -407,6 +412,7 @@ struct State {
     add(kSmallEmptied, 1);
     // The title's pager unmaps it for both processors.
     texevents::unmapped(address(*page), kPage);
+    return detail::FreedSlots::single(s.gpu, detail::kMaxReusableSlots);
   }
 };
 
@@ -493,7 +499,8 @@ void set_field(u8* map, usize i, usize f, u64 v) noexcept { std::memcpy(map + 16
 // (the title's release of a map with a page count): the 64 KiB pages past
 // the kept slots' go back (and leave the title's count), and the kept slots'
 // last page becomes a small page whose slots past them go back.
-void trim(State& st, const Locked& t, usize at, u64 size, u16 kept) {
+// Returns the longest run of free slots it left.
+detail::FreedSlots trim(State& st, const Locked& t, usize at, u64 size, u16 kept) {
   add(kTrims, 1);
   const u64 keep = ((u64{kept} << 12) + 0xFFFF) & 0x1FFF'0000;
   const u64 gone = ((size + 4095) & ~u64{0xFFFF}) - keep;
@@ -502,7 +509,7 @@ void trim(State& st, const Locked& t, usize at, u64 size, u16 kept) {
     const auto it = page && st.address(*page) == at ? st.blocks.find(*page) : st.blocks.end();
     if (it == st.blocks.end()) {
       breach(std::format("a trim of {:#x}+{:#x}, which is no block; nothing is given back", at, size));
-      return;
+      return {};
     }
     const Block b = it->second;
     if (b.order != 0 || gone != 0) {
@@ -511,11 +518,11 @@ void trim(State& st, const Locked& t, usize at, u64 size, u16 kept) {
       breach(std::format("a trim of {:#x}+{:#x} to {} slots, a block of {} pages: not a shape the title makes; the "
                          "chunk is kept whole",
                          at, size, kept, u32{1} << b.order));
-      return;
+      return {};
     }
     const u32 past = kept & 0xFu;
-    if (past != 0) st.unslot(t, at + (usize{kept} << 12), 16 - past, "a trim");
-    return;
+    if (past != 0) return st.unslot(t, at + (usize{kept} << 12), 16 - past, "a trim");
+    return {};
   }
   // A chunk of slots: the slots past the kept ones go back. Under 61441
   // bytes the title's own arithmetic would also give back a range of pages
@@ -526,7 +533,8 @@ void trim(State& st, const Locked& t, usize at, u64 size, u16 kept) {
                        "its slots past those go back",
                        at, size, kept));
   const u32 n = slots_for(size);
-  if (u32{kept} < n) st.unslot(t, at + (usize{kept} << 12), n - u32{kept}, "a trim of a small chunk");
+  if (u32{kept} < n) return st.unslot(t, at + (usize{kept} << 12), n - u32{kept}, "a trim of a small chunk");
+  return {};
 }
 
 std::mutex g_refusals_mu;
@@ -713,7 +721,102 @@ void not_reserved(usize len) {
                        len));
 }
 
-bool alloc_map(u8* map) {
+namespace {
+
+// ---- A refused streaming thread parks (upstream #3746) ----
+
+// A generation and a wait per kind of free, woken by free_map after it lets go of the title's lock. Separate signals
+// for budget and for each class and run of small-page slots keep unrelated slot churn from waking, or starting
+// again, a thread refused for budget or for the other class.
+template <usize N>
+struct FreeSignal {
+  std::array<std::atomic<u64>, N> generations{};
+  std::array<std::atomic<usize>, N> waiters{};
+  std::mutex mu;
+  std::condition_variable cv;
+
+  u64 epoch(usize i) const noexcept { return generations[i].load(std::memory_order_acquire); }
+  void notify_up_to(usize count) {
+    const usize limit = count < N ? count : N;
+    if (limit == 0) return;
+    for (usize i = 0; i < limit; ++i) generations[i].fetch_add(1, std::memory_order_seq_cst);
+    bool any = false;
+    for (usize i = 0; i < limit; ++i) any = any || waiters[i].load(std::memory_order_seq_cst) != 0;
+    if (any) {
+      { const std::lock_guard g(mu); }
+      cv.notify_all();
+    }
+  }
+  void wait(usize i, u64 epoch_seen, std::chrono::nanoseconds backoff, void (*on_enter_wait)(void*), void* context) {
+    std::unique_lock g(mu);
+    waiters[i].fetch_add(1, std::memory_order_seq_cst);
+    if (generations[i].load(std::memory_order_seq_cst) == epoch_seen) {
+      if (on_enter_wait != nullptr) on_enter_wait(context);
+      cv.wait_for(g, backoff, [&] { return generations[i].load(std::memory_order_acquire) != epoch_seen; });
+    }
+    waiters[i].fetch_sub(1, std::memory_order_release);
+  }
+  usize waiting(usize i) {
+    const std::lock_guard g(mu);
+    return waiters[i].load(std::memory_order_seq_cst);
+  }
+};
+
+// Bumped where free_map lowers the title's count: budget refusals, whole blocks and 16-slot requests wait on it.
+FreeSignal<1> g_budget_free;
+// Bumped per run 1 to 15 where a CPU small page gives back slots (up to its longest free run after), or where
+// budget is freed (every run: a new small page can be made).
+FreeSignal<detail::kMaxReusableSlots> g_cpu_slot_free;
+FreeSignal<detail::kMaxReusableSlots> g_gpu_slot_free;
+
+constexpr usize kRefusalKinds = 1 + 2 * usize{detail::kMaxReusableSlots};
+
+usize slot_index(u32 n) noexcept { return n == 0 ? 0 : std::min<usize>(n - 1, detail::kMaxReusableSlots - 1); }
+usize spin_index(detail::RefusalKind k) noexcept {
+  switch (k.of) {
+    case detail::RefusalKind::Of::Budget: return 0;
+    case detail::RefusalKind::Of::CpuSlots: return 1 + slot_index(k.slots);
+    case detail::RefusalKind::Of::GpuSlots: return 1 + detail::kMaxReusableSlots + slot_index(k.slots);
+  }
+  return 0;
+}
+
+struct RefusalSpin {
+  u64 epoch = 0;
+  u32 streak = 0;
+};
+thread_local std::array<RefusalSpin, kRefusalKinds> t_spin{};
+thread_local bool t_spin_active = false;
+
+std::atomic<int> g_park_for_tests{-1};
+
+// LarpCity Neo: upstream's parking is behind LARP_NEO_PAGER_PARK=1 (off by default) until it is gated; without it a
+// refusal returns at once, as in the release (the frees still bump their signals).
+bool park() {
+  if (const int t = g_park_for_tests.load(std::memory_order_relaxed); t >= 0) return t != 0;
+  static const bool on = [] {
+    char value[16];
+    const DWORD n = GetEnvironmentVariableA("LARP_NEO_PAGER_PARK", value, sizeof value);
+    std::string_view v = n != 0 && n < sizeof value ? std::string_view(value, n) : std::string_view();
+    while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n'))
+      v.remove_suffix(1);
+    const bool asked = v == "1" || (v.size() == 2 && _strnicmp(v.data(), "on", 2) == 0);
+    log_text(Level::Info, "larp_gpu::neo",
+             std::format("neo: the streaming thread parks while the stream budget is full (upstream #3746) "
+                         "(LARP_NEO_PAGER_PARK, off unless 1) on={}",
+                         asked));
+    return asked;
+  }();
+  return on;
+}
+
+}  // namespace
+
+namespace {
+
+// alloc_map under the title's lock; `refused`: what a refusal waits for.
+bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
   const Locked t;
   const usize virtuals = map[0], physicals = map[1];
   const usize count = virtuals + physicals;
@@ -734,6 +837,7 @@ bool alloc_map(u8* map) {
   if (t.used() + total > t.budget()) {
     t.starve();
     refuse(kRefusedBudget, total);
+    refused = detail::RefusalKind{};
     return false;
   }
   const std::lock_guard guard(g_state_mu);
@@ -753,13 +857,14 @@ bool alloc_map(u8* map) {
     done += 1;
   }
   if (done < count) {
+    refused = detail::RefusalKind::for_failed_chunk(size(done), done >= virtuals);
     // What was handed out goes back, the last first; the title's count keeps
     // only what its small pages did.
     for (usize i = done; i-- > 0;) {
       const u64 s = size(i);
       const usize at = static_cast<usize>(field(map, i, 1));
       if (s < kBig)
-        st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
+        (void)st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
       else
         (void)st.unblock(at, round64k(s), i >= virtuals ? Kind::Gpu : Kind::Cpu, "a refused map's hand-out back");
     }
@@ -783,8 +888,11 @@ bool alloc_map(u8* map) {
   return true;
 }
 
-void free_map(u8* map) {
+// free_map under the title's lock: whether the title's count fell, and the slot runs it left.
+std::pair<bool, detail::FreedSlots> free_map_in(u8* map) {
   const Locked t;
+  const u64 used_before = t.used();
+  detail::FreedSlots freed;
   usize virtuals = map[0];
   const usize physicals = map[1];
   u16 kept;
@@ -792,14 +900,14 @@ void free_map(u8* map) {
   const std::lock_guard guard(g_state_mu);
   if (!g_state) {
     breach("a resource map's release before the arena was opened; nothing is given back");
-    return;
+    return {false, {}};
   }
   State& st = *g_state;
   // The first physical chunk, as the header says.
   const usize first_physical = virtuals;
   if (kept != 0 && virtuals != 0) {
     const usize i = virtuals - 1;
-    trim(st, t, static_cast<usize>(field(map, i, 1)), field(map, i, 2), kept);
+    freed.merge(trim(st, t, static_cast<usize>(field(map, i, 1)), field(map, i, 2), kept));
     virtuals -= 1;
   } else if (kept != 0) {
     breach("a map with a page count and no virtual chunk; the count is not read");
@@ -813,7 +921,7 @@ void free_map(u8* map) {
     const u64 size = field(map, i, 2);
     const bool gpu = i >= first_physical;
     if (size < kBig) {
-      st.unslot(t, at, slots_for(size), "a map's small chunk");
+      freed.merge(st.unslot(t, at, slots_for(size), "a map's small chunk"));
       add(gpu ? kFreedSlotsGpu : kFreedSlotsCpu, 1);
       continue;
     }
@@ -823,6 +931,26 @@ void free_map(u8* map) {
     add(gpu ? kFreedGpu : kFreedCpu, 1);
     if (gpu) texevents::unmapped(at, static_cast<usize>(bytes));
   }
+  return {t.used() < used_before, freed};
+}
+
+}  // namespace
+
+bool alloc_map(u8* map) {
+  std::optional<detail::RefusalKind> refused;
+  const bool ok = alloc_map_in(map, refused);
+  // (After the title's lock and the state's: a park holds neither.)
+  if (ok) {
+    detail::reset_refusal_spin();
+  } else if (refused && park()) {
+    detail::backoff_refusal(*refused, detail::kRefusalBackoff);
+  }
+  return ok;
+}
+
+void free_map(u8* map) {
+  const auto [freed_budget, slots] = free_map_in(map);
+  detail::notify_freed(freed_budget, slots);
 }
 
 void line(f64 frames) {
@@ -881,5 +1009,73 @@ void install_hooks() {
   m.pager_in_arena = [](usize at, usize len) { return in_arena(at, len); };
   mips::set_mips_hooks(m);
 }
+
+namespace detail {
+
+u64 free_epoch(RefusalKind kind) noexcept {
+  switch (kind.of) {
+    case RefusalKind::Of::Budget: return g_budget_free.epoch(0);
+    case RefusalKind::Of::CpuSlots: return g_cpu_slot_free.epoch(slot_index(kind.slots));
+    case RefusalKind::Of::GpuSlots: return g_gpu_slot_free.epoch(slot_index(kind.slots));
+  }
+  return 0;
+}
+
+void notify_freed(bool freed_budget, FreedSlots slots) {
+  if (freed_budget) {
+    g_budget_free.notify_up_to(1);
+    g_cpu_slot_free.notify_up_to(kMaxReusableSlots);
+    g_gpu_slot_free.notify_up_to(kMaxReusableSlots);
+  } else {
+    g_cpu_slot_free.notify_up_to(slots.cpu_run);
+    g_gpu_slot_free.notify_up_to(slots.gpu_run);
+  }
+}
+
+void reset_refusal_spin() noexcept {
+  if (!t_spin_active) return;
+  t_spin_active = false;
+  for (RefusalSpin& s : t_spin) s.streak = 0;
+}
+
+void backoff_refusal(RefusalKind kind, std::chrono::nanoseconds backoff, void (*on_enter_wait)(void*), void* context) {
+  if (backoff <= std::chrono::nanoseconds::zero()) return;
+  const u64 epoch = free_epoch(kind);
+  RefusalSpin& spin = t_spin[spin_index(kind)];
+  bool wait = false;
+  if (spin.streak == 0 || spin.epoch != epoch) {
+    spin.epoch = epoch;
+    spin.streak = 1;
+  } else {
+    spin.streak = spin.streak == UINT32_MAX ? spin.streak : spin.streak + 1;
+    wait = spin.streak > kRefusalSpinThreshold;
+  }
+  t_spin_active = true;
+  if (!wait) return;
+  switch (kind.of) {
+    case RefusalKind::Of::Budget: g_budget_free.wait(0, epoch, backoff, on_enter_wait, context); break;
+    case RefusalKind::Of::CpuSlots:
+      g_cpu_slot_free.wait(slot_index(kind.slots), epoch, backoff, on_enter_wait, context);
+      break;
+    case RefusalKind::Of::GpuSlots:
+      g_gpu_slot_free.wait(slot_index(kind.slots), epoch, backoff, on_enter_wait, context);
+      break;
+  }
+}
+
+usize free_waiters(RefusalKind kind) {
+  switch (kind.of) {
+    case RefusalKind::Of::Budget: return g_budget_free.waiting(0);
+    case RefusalKind::Of::CpuSlots: return g_cpu_slot_free.waiting(slot_index(kind.slots));
+    case RefusalKind::Of::GpuSlots: return g_gpu_slot_free.waiting(slot_index(kind.slots));
+  }
+  return 0;
+}
+
+void set_park_for_tests(std::optional<bool> park) noexcept {
+  g_park_for_tests.store(park ? (*park ? 1 : 0) : -1, std::memory_order_relaxed);
+}
+
+}  // namespace detail
 
 }  // namespace larp::gpu::pager

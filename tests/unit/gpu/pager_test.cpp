@@ -4,6 +4,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -506,4 +509,167 @@ TEST(gpu_pager_lowers_the_titles_budgets_for_the_launch_or_a_small_card) {
   }
   gpu::resource::set_resource_hooks(resource_before);
   gpu::mips::set_mips_hooks(mips_before);
+}
+
+// ---- Upstream #3746 (pager.rs refusal backoff tests): a refused streaming thread parks ----
+
+namespace {
+
+using Kind = pd::RefusalKind;
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+
+Kind budget_kind() { return Kind{}; }
+Kind cpu_slots(u32 n) { return Kind{Kind::Of::CpuSlots, n}; }
+
+// A thread refused `kind` past the threshold, parked at the wait (up to `backoff`); join() gives how long it waited.
+struct Parked {
+  std::thread thread;
+  std::atomic<bool> ready{false};
+  Clock::duration waited{};
+  Kind kind;
+  Parked(Kind k, Clock::duration backoff) : kind(k) {
+    const usize before = pd::free_waiters(k);
+    thread = std::thread([this, backoff] {
+      pd::reset_refusal_spin();
+      for (u32 i = 0; i < pd::kRefusalSpinThreshold; ++i) pd::backoff_refusal(kind, backoff);
+      const auto start = Clock::now();
+      pd::backoff_refusal(
+          kind, backoff, [](void* flag) { static_cast<std::atomic<bool>*>(flag)->store(true); }, &ready);
+      waited = Clock::now() - start;
+    });
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (!ready.load() && Clock::now() < deadline) std::this_thread::yield();
+    CHECK(ready.load());
+    // Read under the signal's lock: the waiter is at its wait, not past it.
+    CHECK(pd::free_waiters(k) == before + 1);
+  }
+  Clock::duration join() {
+    if (thread.joinable()) thread.join();
+    return waited;
+  }
+  ~Parked() {
+    if (thread.joinable()) {
+      pd::notify_freed(true, {});
+      thread.join();
+    }
+  }
+};
+
+bool no_waiters() {
+  if (pd::free_waiters(budget_kind()) != 0) return false;
+  for (u32 n = 1; n <= pd::kMaxReusableSlots; ++n)
+    if (pd::free_waiters(cpu_slots(n)) != 0 || pd::free_waiters(Kind{Kind::Of::GpuSlots, n}) != 0) return false;
+  return true;
+}
+
+}  // namespace
+
+TEST(gpu_pager_a_refusal_burst_returns_at_once_then_parks_until_its_backoff) {
+  pd::reset_refusal_spin();
+  const auto burst = [] {
+    const auto t0 = Clock::now();
+    for (u32 i = 0; i < pd::kRefusalSpinThreshold; ++i) pd::backoff_refusal(budget_kind(), milliseconds(200));
+    return Clock::now() - t0;
+  };
+  CHECK(burst() < milliseconds(50));
+  // A hand-out that succeeds gives the burst back.
+  pd::reset_refusal_spin();
+  CHECK(burst() < milliseconds(50));
+  // So does a matching free.
+  pd::notify_freed(true, {});
+  CHECK(burst() < milliseconds(50));
+  // The next refusal parks for the whole backoff.
+  const auto t0 = Clock::now();
+  pd::backoff_refusal(budget_kind(), milliseconds(60));
+  CHECK(Clock::now() - t0 >= milliseconds(35));
+  CHECK(no_waiters());
+  pd::reset_refusal_spin();
+}
+
+TEST(gpu_pager_a_parked_refusal_wakes_at_a_matching_free) {
+  CHECK(no_waiters());
+  Parked waiter(budget_kind(), std::chrono::seconds(5));
+  pd::notify_freed(true, {});
+  CHECK(waiter.join() < std::chrono::seconds(1));
+  CHECK(no_waiters());
+}
+
+TEST(gpu_pager_a_slot_only_free_leaves_a_budget_refusal_parked_until_its_page_empties) {
+  pd::set_park_for_tests(true);
+  {
+    Arena a(4, 2 * kPage);
+    REQUIRE(a.base != 0);
+    // Two 4 KiB chunks share one small page: 64 KiB used, 64 KiB of budget left.
+    Map ma(1, 0, {4096});
+    Map mb(1, 0, {4096});
+    CHECK(pg::alloc_map(ma.bytes) && pg::alloc_map(mb.bytes));
+    CHECK(ma.at(0) / kPage == mb.at(0) / kPage);
+    CHECK(g_title.used == kPage);
+    // 128 KiB is past the budget: refused (a burst, no park).
+    Map big(1, 0, {2 * kPage});
+    pd::reset_refusal_spin();
+    for (u32 i = 0; i < pd::kRefusalSpinThreshold; ++i) CHECK(!pg::alloc_map(big.bytes));
+    CHECK(g_title.starved == 1);
+
+    // Freeing one chunk leaves its page charged: the CPU 1-slot signal moves, the budget's and the GPU's do not.
+    const u64 budget_before = pd::free_epoch(budget_kind());
+    const u64 cpu_before = pd::free_epoch(cpu_slots(1));
+    const u64 gpu_before = pd::free_epoch(Kind{Kind::Of::GpuSlots, 1});
+    {
+      Parked cpu_waiter(cpu_slots(1), std::chrono::seconds(5));
+      Parked budget_waiter(budget_kind(), milliseconds(250));
+      pg::free_map(ma.bytes);
+      CHECK(g_title.used == kPage);
+      CHECK(pd::free_epoch(budget_kind()) == budget_before);
+      CHECK(pd::free_epoch(Kind{Kind::Of::GpuSlots, 1}) == gpu_before);
+      CHECK(pd::free_epoch(cpu_slots(1)) == cpu_before + 1);
+      CHECK(cpu_waiter.join() < std::chrono::seconds(1));
+      CHECK(budget_waiter.join() >= milliseconds(120));
+    }
+
+    // Slot churn on another thread inside the charged page does not start this thread's budget streak again.
+    std::thread churner([] {
+      Map mc(1, 0, {4096});
+      for (int i = 0; i < 4; ++i) {
+        CHECK(pg::alloc_map(mc.bytes));
+        pg::free_map(mc.bytes);
+      }
+    });
+    churner.join();
+    CHECK(g_title.used == kPage && pd::free_epoch(budget_kind()) == budget_before);
+    const auto t0 = Clock::now();
+    pd::backoff_refusal(budget_kind(), milliseconds(80));
+    CHECK(Clock::now() - t0 >= milliseconds(45));
+
+    // Freeing the last slot empties the page: the budget's signal moves and wakes a parked budget refusal.
+    {
+      Parked empty_waiter(budget_kind(), std::chrono::seconds(5));
+      pg::free_map(mb.bytes);
+      CHECK(g_title.used == 0);
+      CHECK(pd::free_epoch(budget_kind()) == budget_before + 1);
+      CHECK(empty_waiter.join() < std::chrono::seconds(1));
+    }
+    // The refused 128 KiB fits now.
+    CHECK(pg::alloc_map(big.bytes));
+    CHECK(g_title.used == 2 * kPage);
+    pg::free_map(big.bytes);
+    CHECK(g_title.used == 0);
+    CHECK(no_waiters());
+    CHECK(pd::breaches() == 0);
+  }
+  pd::set_park_for_tests(std::nullopt);
+  pd::reset_refusal_spin();
+}
+
+TEST(gpu_pager_a_refusal_waits_for_the_kind_of_free_it_needs) {
+  CHECK((Kind::for_failed_chunk(pd::kBig, false) == budget_kind()));
+  CHECK((Kind::for_failed_chunk(16 * 4096, true) == budget_kind()));
+  CHECK((Kind::for_failed_chunk(4096, false) == cpu_slots(1)));
+  CHECK((Kind::for_failed_chunk(2 * 4096, true) == Kind{Kind::Of::GpuSlots, 2}));
+  CHECK((Kind::for_failed_chunk(15 * 4096, false) == cpu_slots(15)));
+  pd::FreedSlots f = pd::FreedSlots::single(true, 3);
+  f.merge(pd::FreedSlots::single(false, 7));
+  f.merge(pd::FreedSlots::single(true, 2));
+  CHECK(f.cpu_run == 7 && f.gpu_run == 3);
 }

@@ -283,6 +283,61 @@ inline constexpr usize kBlocksCpu = 0, kBlocksGpu = 1, kSlotsCpu = 2, kSlotsGpu 
 // As before install and open (tests).
 void reset();
 
+// ---- A refused streaming thread parks (upstream #3746, behind LARP_NEO_PAGER_PARK=1, off by default) ----
+
+// The longest run of slots an already-charged small page can give: a 16-slot request (61441 bytes) always needs a
+// fresh 64 KiB page, and so waits on the budget rather than on slots.
+inline constexpr u32 kMaxReusableSlots = 15;
+// Refusals of one kind in a row on one thread, with no matching free, before the thread parks: short bursts (a title
+// probing sizes) return at once.
+inline constexpr u32 kRefusalSpinThreshold = 16;
+// The longest one park lasts, when no matching free comes sooner.
+inline constexpr std::chrono::milliseconds kRefusalBackoff{1};
+
+// The longest run of free slots a free left in the small pages it touched, of the CPU's and of the GPU's.
+struct FreedSlots {
+  u32 cpu_run = 0;
+  u32 gpu_run = 0;
+  [[nodiscard]] static constexpr FreedSlots single(bool gpu, u32 run) noexcept {
+    return gpu ? FreedSlots{0, run} : FreedSlots{run, 0};
+  }
+  constexpr void merge(FreedSlots other) noexcept {
+    cpu_run = cpu_run > other.cpu_run ? cpu_run : other.cpu_run;
+    gpu_run = gpu_run > other.gpu_run ? gpu_run : other.gpu_run;
+  }
+};
+
+// What a refused request waits for: budget (a whole block, or a fresh small page), or a run of `slots` free slots
+// (1 to 15) in a CPU or GPU small page.
+struct RefusalKind {
+  enum class Of : u8 { Budget, CpuSlots, GpuSlots };
+  Of of = Of::Budget;
+  u32 slots = 0;
+  [[nodiscard]] static constexpr RefusalKind for_failed_chunk(u64 size, bool gpu) noexcept {
+    if (size >= kBig) return {};
+    const u32 n = slots_for(size);
+    if (n > kMaxReusableSlots) return {};
+    return {gpu ? Of::GpuSlots : Of::CpuSlots, n};
+  }
+  friend constexpr bool operator==(const RefusalKind&, const RefusalKind&) = default;
+};
+
+// The generation of the free signal `kind` waits on.
+[[nodiscard]] u64 free_epoch(RefusalKind kind) noexcept;
+// What a free gives: budget (every signal: a new small page can be made too), else the slot runs it left.
+void notify_freed(bool freed_budget, FreedSlots slots);
+// A hand-out succeeded: this thread's refusal streaks start again.
+void reset_refusal_spin() noexcept;
+// A refusal of `kind` on this thread: past kRefusalSpinThreshold of them in a row with no matching free since, the
+// thread waits up to `backoff` for one (`on_enter_wait` runs as it is about to wait, under the signal's lock).
+void backoff_refusal(RefusalKind kind, std::chrono::nanoseconds backoff, void (*on_enter_wait)(void*) = nullptr,
+                     void* context = nullptr);
+// Threads waiting on `kind`'s signal now (read under the signal's lock: a thread that ran its `on_enter_wait` is
+// counted until it has stopped waiting).
+[[nodiscard]] usize free_waiters(RefusalKind kind);
+// LARP_NEO_PAGER_PARK as tests want it (none: the switch).
+void set_park_for_tests(std::optional<bool> park) noexcept;
+
 }  // namespace detail
 
 }  // namespace larp::gpu::pager
