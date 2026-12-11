@@ -111,11 +111,12 @@ TEST(gpu_descriptor_host_what_the_host_takes_for_a_buffer_view) {
   CK(dh::elements_inside(4, 10, 4, 16) == 10 && dh::elements_inside(1, 10, 0, 16) == 10);
   // Upstream #5522: the fog's two-class ray-tile list, 7200 R32 entries and 80 written past them, reaches them
   // within its host copy: a 64 KiB owned copy, but not past a copy of the view's own size.
+  // Constant checks are static_asserts: MSVC 19.44 folds them in a CK and warns (C4127, an error under /WX).
+  static_assert(dh::with_slack(7200, 4) >= 7280 && dh::with_slack(7200, 4) == 7200 + 1024);
   const u32 slack = dh::with_slack(7200, 4);
-  CK(slack >= 7280 && slack == 7200 + 1024);
   CK(dh::elements_inside(0, slack, 4, 1 << 16) == slack);
   CK(dh::elements_inside(0, slack, 4, 28800) == 7200);
-  CK(dh::with_slack(0, 4) == 0 && dh::with_slack(5, 0) == 5 && dh::with_slack(0xFFFF'FFF0u, 1) == 0xFFFF'FFFFu);
+  static_assert(dh::with_slack(0, 4) == 0 && dh::with_slack(5, 0) == 5 && dh::with_slack(0xFFFF'FFF0u, 1) == 0xFFFF'FFFFu);
   CK(dh::constant_bytes(0) == 0 && dh::constant_bytes(1) == 256 && dh::constant_bytes(256) == 256);
   CK(dh::constant_bytes(257) == 512 && dh::constant_bytes(1 << 20) == 64 << 10);
   CK(dh::typeless_as_float(1) == 2u && dh::typeless_as_float(5) == 6u && dh::typeless_as_float(15) == 16u);

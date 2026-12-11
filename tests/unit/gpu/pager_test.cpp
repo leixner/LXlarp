@@ -132,7 +132,7 @@ TEST(gpu_pager_auto_stream_budget_only_lowers_small_cards_without_an_asked_budge
   CHECK(pd::auto_stream_budget(0, 6 * kGib, 8 * kGib) == pd::kAutoFloor);
   CHECK(pd::auto_stream_budget(0, 5226 * kMib, 6 * kGib) == pd::kAutoFloor);
   CHECK(pd::auto_stream_budget(1500 * kMib, 5226 * kMib, 6 * kGib) == 1500 * kMib);
-  CHECK((pd::kAutoFloor & 0xFFFF) == 0);
+  static_assert((pd::kAutoFloor & 0xFFFF) == 0);  // Not a CHECK: a constant condition is C4127 on MSVC 19.44.
   // A larger adapter whose process budget is under the gate is no small card.
   CHECK(pd::auto_stream_budget(0, 8 * kGib, 16 * kGib) == 0);
   CHECK(pd::auto_stream_budget(0, 4 * kGib, 16 * kGib) == 0);
