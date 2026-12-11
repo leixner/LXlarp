@@ -1,13 +1,20 @@
-# LarpCity Neo
+# LXlarp++
 
-**LarpCity Neo is an experimental C++ edition of LarpCity. It is NOT the regular LarpCity release. For the regular builds go to [github.com/larpcity/larp/releases](https://github.com/larpcity/larp/releases).**
+**LXlarp++ is an unofficial community fork of [LarpCity Neo](https://github.com/larpcity/larpcity-neo), the C++ edition of LarpCity. It is not made, endorsed or supported by the LarpCity project.**
 
-> - **Looking for LarpCity?** You want [larpcity/larp](https://github.com/larpcity/larp). The regular builds (v1.2.x), the Latest release, the docs and the support are there.
-> - **Neo is for testers.** It is a rewrite in progress. It has had far less testing than the regular builds and lacks some of their features.
-> - **Neo never replaces your install.** It lives in its own `LarpNeo\` folder and does not read or write a `Larp\` folder.
-> - **Neo problems are reported [here](https://github.com/larpcity/larpcity-neo/issues)**, not in the larp repository.
+> - **Looking for LarpCity?** The regular builds, docs and support are at [larpcity/larp](https://github.com/larpcity/larp). The official C++ edition is [larpcity/larpcity-neo](https://github.com/larpcity/larpcity-neo).
+> - **Please don't report LXlarp++ problems to LarpCity.** Report them [here](https://github.com/leixner/LXlarp/issues).
+> - **Why a fork?** LarpCity Neo publishes snapshots but has not merged any community pull request (225 were open when this fork started, from 15 contributors). LXlarp++ reviews and merges community work in the open. It follows LarpCity Neo's snapshots and keeps the same licence. See [CONTRIBUTING.md](CONTRIBUTING.md).
+> - **The name:** GitHub repository names can't contain `+`, so the repository is `LXlarp`.
 
 LarpCity is a GPL compatibility layer that runs an Xbox Series title natively on Windows from files the user supplies. **This repository contains no game files, code or assets.** You need your own copy of the game. It is not affiliated with or endorsed by the game's developer or publisher.
+
+## How LXlarp++ relates to LarpCity Neo
+
+- The tree starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its full history. Each later LarpCity Neo snapshot is merged in from the `upstream` remote.
+- On top of that it carries the community pull requests merged here, each one reviewed and built by CI.
+- The program calls itself `LXlarp++` (window title, `--version`, the first lines of `play.log`, the launcher), so a log always shows which one ran.
+- The sections below are LarpCity Neo's own description. "Neo" in them means this code base, which LXlarp++ shares.
 
 ## What Neo is
 
@@ -32,7 +39,7 @@ The Rust code is the source of the regular LarpCity at commit [`06c7b857`](https
 
 | | LarpCity Neo | Regular LarpCity (1.2.x) |
 |---|---|---|
-| Repository | `larpcity/larpcity-neo` (this one) | [`larpcity/larp`](https://github.com/larpcity/larp) |
+| Repository | [`larpcity/larpcity-neo`](https://github.com/larpcity/larpcity-neo) (LXlarp++ follows it) | [`larpcity/larp`](https://github.com/larpcity/larp) |
 | Language | C++23, with the Rust GPU and shader layer inside | Rust |
 | Maturity | experimental test builds, pre-release only | the supported builds; Latest release |
 | Platforms | Windows NVIDIA and AMD (two builds; the AMD one has the GPU and shader code of `v1.2.4-amd`) | Windows NVIDIA, Windows AMD, Linux |
@@ -49,23 +56,17 @@ The Rust code is the source of the regular LarpCity at commit [`06c7b857`](https
 
 Because the GPU and shader code is the released one, the picture is meant to be the same as v1.2.6-rc.2 (the AMD build: as `v1.2.4-amd`), with the fixes Neo carries from later larp (`patches/rust`, such as v1.3.0's fix of the bumper flicker with DLSS frame generation). Everything around it is new code.
 
-## Using a Neo build
+## Using a build
 
-Download a zip from this repository's [Releases](https://github.com/larpcity/larpcity-neo/releases) (they are all marked pre-release) and read `README-NEO.txt` in it. In short:
-
-1. Extract into a new folder, never over a `Larp` folder. You get `LarpNeo\`.
-2. Run `copy-from-larp.cmd` to **copy** your game folder setting, saves and settings (and the shader cache, in a test that can reuse it) from a regular `Larp` folder (which is only read), or `configure.cmd` for a clean start.
-3. Run `series-x.cmd` or `series-s.cmd`.
-
-**Going back:** delete the `LarpNeo` folder. Nothing else was installed and your `Larp` folder was never touched.
+LXlarp++ has no release yet. Until it does, build it yourself (below) or use [LarpCity Neo's releases](https://github.com/larpcity/larpcity-neo/releases). The package layout is LarpCity Neo's, including the `LarpNeo\` folder, `README-NEO.txt` and the launch scripts.
 
 ## Building
 
 Requirements: Windows 10/11 x64; Visual Studio 2022 Build Tools (MSVC 14.44 or newer, C++23) with a Windows 10/11 SDK; CMake 3.28+; Ninja; [rustup](https://rustup.rs) with toolchain `1.98.1` (`rustup toolchain install 1.98.1`).
 
 ```bat
-git clone --recurse-submodules https://github.com/larpcity/larpcity-neo
-cd larpcity-neo
+git clone --recurse-submodules https://github.com/leixner/LXlarp
+cd LXlarp
 
 rem From a "x64 Native Tools Command Prompt for VS 2022":
 cmake --preset msvc-release
@@ -92,7 +93,7 @@ ctest --test-dir ..\larpcity-neo-build\msvc-release --output-on-failure
   ```
 
   `design/HYBRID.md` has what the AMD build does differently.
-- A test release names itself: `-DNEO_RELEASE=ON` gives the log line `larp build neo-t<N> (<commit>)` and the window title `LarpCity Neo · Test <N>`, N being `NEO_TEST` in `CMakeLists.txt` (`-DNEO_TEST=<N>` for another). `-DLARP_BUILD=<name>` and `"-DLARP_BUILD_TITLE=<text>"` name a build by hand. Without any of them a build calls itself `cpp-<commit>`.
+- A test release names itself: `-DNEO_RELEASE=ON` gives the log line `larp build neo-t<N> (<commit>)` and the window title `LXlarp++ · Test <N>`, N being `NEO_TEST` in `CMakeLists.txt` (`-DNEO_TEST=<N>` for another). `-DLARP_BUILD=<name>` and `"-DLARP_BUILD_TITLE=<text>"` name a build by hand. Without any of them a build calls itself `cpp-<commit>`.
 - `-DLARP_RUST_GPU=OFF` builds a pure C++ `larp.exe` with no Rust at all. It does not run the title yet: the C++ GPU layer is not finished.
 - `-DLARP_RUST_SRC=pinned` is for the development tree only: it needs the reference snapshot `ref/src`, which is not in this repository.
 - `build.ps1` does configure, build and unit tests for a machine whose `vcvars64.bat` does not find the Windows SDK.
@@ -102,12 +103,12 @@ ctest --test-dir ..\larpcity-neo-build\msvc-release --output-on-failure
 
 ## Reporting a problem
 
-Open an issue **in this repository**: [larpcity/larpcity-neo/issues](https://github.com/larpcity/larpcity-neo/issues). Please do not report Neo problems in the larp repository: the people there support the regular builds and cannot tell what Neo did differently.
+Open an issue in this repository: [leixner/LXlarp/issues](https://github.com/leixner/LXlarp/issues). Please don't report LXlarp++ problems to LarpCity Neo or larp. Their maintainers can't tell what this fork changed.
 
-Say that it is LarpCity Neo and which build (the first line of `LarpNeo\logs\play.log`), your graphics card, driver and CPU, and attach `LarpNeo\logs\play.log` zipped. If the same thing happens with a regular LarpCity build too, it is not a Neo problem: report it at [larpcity/larp](https://github.com/larpcity/larp/issues) with that build's log.
+Name the build (the first line of `LarpNeo\logs\play.log`), your graphics card, driver and CPU, and attach `play.log` zipped. Never post or run download links or commands from strangers in issues. Such comments are removed automatically.
 
 ## Licence and credits
 
-LarpCity Neo is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)), as LarpCity is. Notices for the third-party code in this tree are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+LXlarp++ is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)), as LarpCity and LarpCity Neo are. Notices for the third-party code in this tree are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Neo is a port of LarpCity and owes everything to it and to its foundations: CNF's original `larp`, [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and contributors, [Darner](https://github.com/tyr0nsur/Darner) and contributors, and every contributor listed in the [LarpCity credits](https://github.com/larpcity/larp#credits-contributors--license).
+LXlarp++ is LarpCity Neo's code plus community changes, and owes everything to the LarpCity Neo and LarpCity authors. LarpCity Neo is a port of LarpCity, which owes everything to its own foundations: CNF's original `larp`, [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and contributors, [Darner](https://github.com/tyr0nsur/Darner) and contributors, and every contributor listed in the [LarpCity credits](https://github.com/larpcity/larp#credits-contributors--license). The git history keeps every author's commits.

@@ -43,7 +43,7 @@ struct ImportSite {
 
 inline constexpr usize kThunkSize = 32;
 
-enum class Errc : u8 { Alloc, Full, Protect };
+enum class Errc : u8 { Alloc, Full, Protect, Flush };
 struct Error {
   Errc code;
   u32 os = 0;  // GetLastError where there is one
@@ -51,6 +51,14 @@ struct Error {
 template <class T = void>
 using Res = std::expected<T, Error>;
 [[nodiscard]] std::string_view errc_text(Errc code) noexcept;
+
+namespace detail {
+// FlushInstructionCache's result for the sealed block: 0 is an error (upstream larp #5676), `os` its GetLastError.
+[[nodiscard]] inline Res<> check_instruction_cache_flush(i32 result, u32 os) noexcept {
+  if (result == 0) return std::unexpected(Error{Errc::Flush, os});
+  return {};
+}
+}  // namespace detail
 
 // Executable memory holding one stub per unresolved import.
 class ThunkBlock {

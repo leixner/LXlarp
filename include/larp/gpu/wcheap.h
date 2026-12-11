@@ -126,6 +126,7 @@ struct WcheapCalls {
   void (*leave)(const bufobj::Object& object, bufobj::Leave why) = nullptr;
   void (*lock_opened)(const bufobj::Object& object) = nullptr;
   bool (*lock_closing)(const bufobj::Object& object) = nullptr;
+  bool (*lock_closing_left)(const bufobj::Object& object) = nullptr;
   void (*closed)(const bufobj::Object& object, bufobj::Closed how) = nullptr;
   // gpu/shadow_table.h.
   void (*register_object)(const bufobj::ObjectRef& object) = nullptr;

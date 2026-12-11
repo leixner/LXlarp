@@ -20,6 +20,12 @@
 
 #include <d3d12.h>
 
+// host_adapter.h's adapter_memory, declared here: that header and host_memory.h each define a host::MemoryInfo of
+// their own, so the two cannot be included together.
+namespace larp::gpu::host {
+[[nodiscard]] u64 adapter_memory(void* adapter);
+}  // namespace larp::gpu::host
+
 namespace larp::gpu::sparse {
 
 namespace {
@@ -85,6 +91,10 @@ SparseCalls real_sparse_calls() {
   };
   c.env = [](const char* name) { return env::var(wide(name).c_str()); };
   c.on_wine = [] { return host::on_wine(); };
+  c.adapter_memory = []() -> u64 {
+    host::Host* h = host::host();
+    return h != nullptr ? host::adapter_memory(h->adapter) : 0;
+  };
   c.switch_on = switch_on;
   c.create_reserved = [](u64 width, u32 state) -> Created {
     ID3D12Device* d = device();
@@ -134,10 +144,12 @@ SparseCalls real_sparse_calls() {
       regions[i].UseBox = FALSE;
       ranges[i] = static_cast<D3D12_TILE_RANGE_FLAGS>(flags[i]);
     }
-    static_cast<ID3D12CommandQueue*>(queue)->UpdateTileMappings(
-        static_cast<ID3D12Resource*>(resource), static_cast<UINT>(n), coords.data(), regions.data(),
-        static_cast<ID3D12Heap*>(heap), static_cast<UINT>(n), ranges.data(), offsets.data(), counts.data(),
-        D3D12_TILE_MAPPING_FLAG_NONE);
+    host::detail::with_graphics_lock_for(host::graphics_queue_lock(), host::is_graphics_queue(queue), [&] {
+      static_cast<ID3D12CommandQueue*>(queue)->UpdateTileMappings(
+          static_cast<ID3D12Resource*>(resource), static_cast<UINT>(n), coords.data(), regions.data(),
+          static_cast<ID3D12Heap*>(heap), static_cast<UINT>(n), ranges.data(), offsets.data(), counts.data(),
+          D3D12_TILE_MAPPING_FLAG_NONE);
+    });
   };
   return c;
 }

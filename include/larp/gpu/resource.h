@@ -273,6 +273,21 @@ void reset_allocator() noexcept;  // tests: use_allocator's naming undone
 // A title texture's host copy and the state it is in. Lists that use the
 // texture hold it until they are reset: the title may release a resource
 // whose commands it recorded but not yet submitted.
+// A host texture's layouts as the title's barriers left them: one for all, or one per subresource (Rust's
+// `Layouts`, upstream larp #5557).
+struct SubresourceLayouts {
+  u32 all;
+  std::vector<u32> each;
+
+  // As barrier ranges: the whole texture, or each subresource by its index.
+  [[nodiscard]] std::vector<std::pair<std::array<u32, 6>, u32>> ranges() const;
+  // A barrier leaves the subresources `sub` (a barrier's range) of a texture of `shape` (mips, slices, planes) in
+  // `layout`. A count may be u32 max (all that remain): ends are added saturating and clamped to the shape. An index
+  // or range outside the shape, and a shape of no or more than usize subresources, change nothing; a range covering
+  // the whole shape sets them all.
+  void stated(const std::array<u32, 3>& shape, const std::array<u32, 6>& sub, u32 layout);
+};
+
 class HostTexture {
  public:
   // The host texture (a reference of this object's).
@@ -314,10 +329,7 @@ class HostTexture {
   friend struct detail::Maker;
   HostTexture(ID3D12Resource* texture, u32 layout);
 
-  struct Layouts {
-    u32 all;
-    std::vector<u32> each;
-  };
+  using Layouts = SubresourceLayouts;
   mutable std::mutex mu_;
   Layouts layouts_;
   std::array<u32, 3> shape_{};

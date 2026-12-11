@@ -1314,12 +1314,23 @@ void sweep() {
     Table* table;
     RangedEntries* ranged;
     usize let_go;
+    std::atomic<usize>* cursor;
   };
-  for (const Pass& pass : {Pass{&g_table, &g_ranged, detail::kNLetGo},
-                           Pass{&g_placed_table, &g_ranged_entries, detail::kNLetGoPlaced}}) {
-    for (usize p = 0; p < kPages; ++p) {
+  // Each table a quarter of its allocated pages at a time, from where the last sweep of it
+  // stopped; what ends is retired once, after every lock (upstream #3986).
+  static std::atomic<usize> table_cursor{0};
+  static std::atomic<usize> placed_cursor{0};
+  std::vector<Ended> retired;
+  // (Kept until after the retire: the last reference of what the index held.)
+  std::vector<std::shared_ptr<KeptView>> unindexed;
+  for (const Pass& pass : {Pass{&g_table, &g_ranged, detail::kNLetGo, &table_cursor},
+                           Pass{&g_placed_table, &g_ranged_entries, detail::kNLetGoPlaced, &placed_cursor}}) {
+    std::array<bool, kPages> allocated{};
+    for (usize p = 0; p < kPages; ++p)
+      allocated[p] = pass.table->pages[p].load(std::memory_order_acquire) != nullptr;
+    const detail::SweepWindow window = detail::sweep_window(allocated, pass.cursor->load(std::memory_order_relaxed));
+    for (const usize p : window.pages) {
       Entry* const page = pass.table->pages[p].load(std::memory_order_acquire);
-      if (page == nullptr) continue;
       for (usize n = 0; n < kPage; ++n) {
         Entry& e = page[n];
         const u64 used = e.used.load(std::memory_order_relaxed);
@@ -1339,18 +1350,20 @@ void sweep() {
         if (std::shared_ptr<KeptView> kept = std::move(e.kept)) {
           e.kept.reset();
           count(pass.let_go);
-          retire(std::move(kept));
+          // Under the entry's lock (a making of it inserts its range so), and only for a view
+          // with a range: the others never took the index's lock.
+          if (kept->range) {
+            const std::lock_guard lock(pass.ranged->mu);
+            if (pass.ranged->ranged) (void)pass.ranged->ranged->remove(static_cast<u32>(p * kPage + n));
+          }
+          retired.emplace_back(std::move(kept));
         }
-        // Under the entry's lock: a making of it inserts its range so.
-        const std::lock_guard lock(pass.ranged->mu);
-        if (pass.ranged->ranged) (void)pass.ranged->ranged->remove(static_cast<u32>(p * kPage + n));
       }
     }
+    if (!window.pages.empty()) pass.cursor->store(window.next, std::memory_order_relaxed);
   }
   for (Shard& s : g_shared) {
-    // (Retired and let go after the locks.)
     std::vector<std::shared_ptr<KeptView>> gone_views;
-    std::vector<std::shared_ptr<KeptView>> unindexed;
     {
       const std::lock_guard lock(s.mu);
       if (s.map) {
@@ -1375,13 +1388,11 @@ void sweep() {
         count_n(detail::kNLetGoPlaced, gone_views.size());
       }
     }
-    // Out of their map and its index, they end.
-    std::vector<Ended> ended;
-    ended.reserve(gone_views.size());
-    for (auto& view : gone_views) ended.emplace_back(std::move(view));
-    retire_all(std::move(ended));
-    unindexed.clear();
+    // Out of their map and its index, they end (retired with the tables' after the locks).
+    for (auto& view : gone_views) retired.emplace_back(std::move(view));
   }
+  if (!retired.empty()) retire_all(std::move(retired));
+  unindexed.clear();
   // Threads that make views of per-frame memory no more: their sets end.
   std::vector<std::shared_ptr<Mine>> mines;
   {
@@ -1497,6 +1508,24 @@ bool within(std::span<const std::pair<u64, u64>> runs, u64 start, u64 end) noexc
   for (const auto& [from, to] : runs)
     if (start >= from && end <= to) return true;
   return false;
+}
+
+SweepWindow sweep_window(std::span<const bool> allocated, usize cursor) {
+  SweepWindow w;
+  const usize n = allocated.size();
+  const auto count = static_cast<usize>(std::ranges::count(allocated, true));
+  w.next = cursor;
+  if (count == 0 || n == 0) return w;
+  const usize budget = (count + 3) / 4;
+  const usize start = cursor % n;
+  for (usize offset = 0; offset < n; ++offset) {
+    const usize p = (start + offset) % n;
+    w.next = (p + 1) % n;
+    if (!allocated[p]) continue;
+    w.pages.push_back(p);
+    if (w.pages.size() >= budget) break;
+  }
+  return w;
 }
 
 std::optional<std::pair<u64, u64>> range(const View& view) {

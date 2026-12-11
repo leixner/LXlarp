@@ -25,6 +25,8 @@
 #include <atomic>
 #include <expected>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <source_location>
 #include <string_view>
 #include <utility>
@@ -118,12 +120,73 @@ void drain_preserving_capacity(std::vector<T>& items, Consume&& consume) {
   items.clear();
 }
 
+// One thread's reset and free allocators, by kind, last in first out (upstream larp #5573). A reset allocator goes
+// back to the thread that made it, not to a pool every thread shares: a thread that records dozens of lists a frame
+// then does not rotate its allocators (and their high-water command buffers, which a reset keeps on some drivers)
+// into every other thread's. Closed when its thread ends: what it holds is handed out to be let go, and what comes
+// back later is let go too.
+template <class T>
+class Home {
+ public:
+  // Keeps `item` of `kind` (counted in `free_count`); a closed home lets it go: false.
+  bool push(usize kind, T item, std::atomic<usize>& free_count) {
+    std::unique_lock guard(mu_);
+    if (closed_) {
+      guard.unlock();
+      item = T{};
+      return false;
+    }
+    by_kind_[kind].push_back(std::move(item));
+    free_count.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  }
+  // The last kept of `kind`, if any.
+  [[nodiscard]] std::optional<T> pop(usize kind, std::atomic<usize>& free_count) {
+    const std::lock_guard guard(mu_);
+    std::vector<T>& kept = by_kind_[kind];
+    if (kept.empty()) return std::nullopt;
+    T item = std::move(kept.back());
+    kept.pop_back();
+    free_count.fetch_sub(1, std::memory_order_relaxed);
+    return item;
+  }
+  // Closes it and hands out what it kept, to be let go outside its lock.
+  [[nodiscard]] std::vector<T> close_and_drain(std::atomic<usize>& free_count) {
+    const std::lock_guard guard(mu_);
+    closed_ = true;
+    std::vector<T> drained;
+    drained.reserve(by_kind_[0].size() + by_kind_[1].size());
+    for (std::vector<T>& kept : by_kind_) {
+      free_count.fetch_sub(kept.size(), std::memory_order_relaxed);
+      for (T& item : kept) drained.push_back(std::move(item));
+      kept.clear();
+    }
+    return drained;
+  }
+
+ private:
+  std::mutex mu_;
+  std::vector<T> by_kind_[2];
+  bool closed_ = false;
+};
+
+// Resets `item` (`reset`) and keeps it in its thread's `home` while that thread lives; with the thread gone it is let
+// go unreset. Whether it was kept.
+template <class T, class Reset>
+bool return_home(const std::weak_ptr<Home<T>>& home, usize kind, T item, std::atomic<usize>& free_count,
+                 Reset&& reset) {
+  const std::shared_ptr<Home<T>> live = home.lock();
+  if (live == nullptr) return false;
+  reset(item);
+  return live->push(kind, std::move(item), free_count);
+}
+
 inline constexpr usize kUsed = 0, kReset = 1, kLists = 2, kSkipped = 3, kAlive = 4;
 // Since the last report: allocators a list was opened on in a frame (counted
 // once a frame each), allocator resets, lists opened on them, host lists a
 // submission did not send; and allocators alive.
 [[nodiscard]] std::array<u64, 5> counts() noexcept;
-// Allocators reset and free, of both kinds.
+// Allocators reset and free, of both kinds, in every live thread's home.
 [[nodiscard]] usize free_count();
 
 }  // namespace detail

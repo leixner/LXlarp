@@ -159,6 +159,21 @@ CreateCalls real_create_calls() noexcept {
   c.samplers_prime = [](ID3D12Device* device) { pipeline::samplers::prime(device); };
   c.tdr_log = [] { tdr::log(); };
   c.set_host_max_wave = [](u32 lanes) { shader::emit::set_host_max_wave(lanes); };
+  c.set_host_nvidia = [](ID3D12Device* device) {
+    const LUID l = device->GetAdapterLuid();
+    void* factory = nullptr;
+    bool nvidia = false;
+    if (real_factory4(&factory) >= 0 && factory != nullptr) {
+      void* adapter = nullptr;
+      if (real_adapter_by_luid(factory, Luid{l.LowPart, l.HighPart}, &adapter) >= 0 && adapter != nullptr) {
+        DXGI_ADAPTER_DESC1 desc{};
+        nvidia = static_cast<IDXGIAdapter3*>(adapter)->GetDesc1(&desc) >= 0 && desc.VendorId == 0x10de;
+        static_cast<IUnknown*>(adapter)->Release();
+      }
+      static_cast<IUnknown*>(factory)->Release();
+    }
+    shader::emit::set_host_nvidia(nvidia);
+  };
   c.info_queue = [](ID3D12Device* device, void** out) -> i32 {
     *out = nullptr;
     return device->QueryInterface(__uuidof(ID3D12InfoQueue), out);

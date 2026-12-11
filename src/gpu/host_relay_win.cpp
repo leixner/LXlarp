@@ -9,11 +9,13 @@
 
 #include <d3dcommon.h>
 
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "larp/core/log.h"
 #include "larp/gpu/cardzones.h"
+#include "larp/gpu/host.h"
 #include "larp/gpu/host_report.h"
 
 namespace larp::gpu::host {
@@ -135,7 +137,8 @@ RelayCalls real_relay_calls() noexcept {
   r.dispatch = [](ID3D12GraphicsCommandList* list, u32 x, u32 y, u32 z) { list->Dispatch(x, y, z); };
   r.execute = [](void* queue, ID3D12CommandList* list) {
     ID3D12CommandList* const lists[1] = {list};
-    static_cast<ID3D12CommandQueue*>(queue)->ExecuteCommandLists(1, lists);
+    detail::with_graphics_lock_for(graphics_queue_lock(), is_graphics_queue(queue),
+                                   [&] { static_cast<ID3D12CommandQueue*>(queue)->ExecuteCommandLists(1, lists); });
   };
   r.gpu_address = [](ID3D12Resource* resource) -> u64 { return resource->GetGPUVirtualAddress(); };
   return r;

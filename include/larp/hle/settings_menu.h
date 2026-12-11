@@ -19,6 +19,8 @@
 #pragma once
 
 #include <chrono>
+#include <expected>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
@@ -125,6 +127,16 @@ namespace texts {
 }  // namespace texts
 
 namespace detail {
+
+/// Tests: the import's file dialog and Explorer's window. `pick` is given the folder to start in and returns the
+/// file chosen, none if cancelled, or why not (called on the menu's thread, at once); `show` is given the file
+/// written. menu::detail::reset_for_test puts in a dialog that is cancelled and an Explorer that does nothing.
+struct ShareHooks {
+  std::expected<std::optional<std::filesystem::path>, std::string> (*pick)(const std::filesystem::path& start) =
+      nullptr;
+  void (*show)(const std::filesystem::path& file) = nullptr;
+};
+void set_share_hooks_for_test(ShareHooks hooks);
 
 using Clock = std::chrono::steady_clock;
 using Instant = Clock::time_point;

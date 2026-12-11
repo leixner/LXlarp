@@ -109,6 +109,14 @@ TEST(gpu_descriptor_host_what_the_host_takes_for_a_buffer_view) {
 
   CK(dh::elements_inside(0, 10, 4, 16) == 4 && dh::elements_inside(0, 2, 4, 16) == 2);
   CK(dh::elements_inside(4, 10, 4, 16) == 10 && dh::elements_inside(1, 10, 0, 16) == 10);
+  // Upstream #5522: the fog's two-class ray-tile list, 7200 R32 entries and 80 written past them, reaches them
+  // within its host copy: a 64 KiB owned copy, but not past a copy of the view's own size.
+  // Constant checks are static_asserts: MSVC 19.44 folds them in a CK and warns (C4127, an error under /WX).
+  static_assert(dh::with_slack(7200, 4) >= 7280 && dh::with_slack(7200, 4) == 7200 + 1024);
+  const u32 slack = dh::with_slack(7200, 4);
+  CK(dh::elements_inside(0, slack, 4, 1 << 16) == slack);
+  CK(dh::elements_inside(0, slack, 4, 28800) == 7200);
+  static_assert(dh::with_slack(0, 4) == 0 && dh::with_slack(5, 0) == 5 && dh::with_slack(0xFFFF'FFF0u, 1) == 0xFFFF'FFFFu);
   CK(dh::constant_bytes(0) == 0 && dh::constant_bytes(1) == 256 && dh::constant_bytes(256) == 256);
   CK(dh::constant_bytes(257) == 512 && dh::constant_bytes(1 << 20) == 64 << 10);
   CK(dh::typeless_as_float(1) == 2u && dh::typeless_as_float(5) == 6u && dh::typeless_as_float(15) == 16u);
@@ -974,4 +982,28 @@ TEST(gpu_descriptor_host_default_and_unknown_stripe_modes_keep_the_original_mapp
   }
   CK(ok);
   CK(dh::Stripes(1'000'000, 1).len() == 1024 && dh::Stripes(1'000'000, 2).len() == 16384);
+}
+
+// Upstream #5488: the shifts table keeps its buffer, so a holder of it past the host heap (stage's region) writes
+// into live memory, and the buffer goes with the table's last holder.
+TEST(gpu_descriptor_shifts_keep_their_buffer_alive) {
+  bool gone = false;
+  std::vector<u32> memory(dh::kSlotStridesCount, 0);
+  std::shared_ptr<void> owner(memory.data(), [&gone](void*) { gone = true; });
+  auto shifts = std::make_shared<dh::Shifts>(memory.data(), std::move(owner));
+  // The host heap lets go of its handle; stage's copy of the table lives on.
+  std::shared_ptr<dh::Shifts> region = shifts;
+  shifts.reset();
+  CK(!gone);
+  dh::write_shift(region.get(), 7, 8);
+  CK(memory[7] == 8);
+  // The same shift again is not written (a sentinel in the slot stays); another one is.
+  memory[7] = 0xDEADBEEF;
+  dh::write_shift(region.get(), 7, 8);
+  CK(memory[7] == 0xDEADBEEF);
+  dh::write_shift(region.get(), 7, 4);
+  CK(memory[7] == 4);
+  dh::write_shift(region.get(), dh::kSlotStridesCount, 4);  // past the table: nothing
+  region.reset();
+  CK(gone);
 }

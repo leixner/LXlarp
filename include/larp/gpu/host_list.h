@@ -179,6 +179,11 @@ struct HostList {
   [[nodiscard]] bool is_title() const noexcept { return title_; }
   // A buffer or global barrier was recorded on the list.
   void noted_barrier() const noexcept;
+  // The list recorded a ray-tracing traversal read (rt::structure, rt::heap_structures), or a write of
+  // acceleration structures or the positions' pool (rt::copied, rt-7's builds): submissions on the other queue
+  // are ordered against it (Touch, upstream larp #5507). Both mark the list dirty.
+  void note_rt_read() const noexcept;
+  void note_rt_write() const noexcept;
   // Nothing recorded since the list was opened does any work.
   [[nodiscard]] bool untouched() const;
   // untouched's names, and no buffer or global barrier or occlusion query either: the list may be left out.
@@ -358,6 +363,9 @@ struct HostList {
   mutable host::Scratch scratch_;
   // Opened for recording and not cleared since.
   mutable std::atomic<bool> dirty{false};
+  // note_rt_read, note_rt_write (cleared with the list).
+  mutable std::atomic<bool> rt_read{false};
+  mutable std::atomic<bool> rt_write{false};
   // The prelude's list (Host::prelude_list), asked once: a reference the list holds; null: none.
   mutable std::once_flag prelude_once;
   mutable ID3D12GraphicsCommandList* prelude_list = nullptr;
