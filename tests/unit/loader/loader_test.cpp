@@ -2,11 +2,13 @@
 // callhook, replay's displaced-instruction scan, the thread-notice
 // bookkeeping, and load refusing a file that is no PE image.
 #include "check.h"
+#include "larp/loader/prepare.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <initializer_list>
 #include <string>
 #include <system_error>
@@ -533,4 +535,64 @@ TEST(replay_passes_use_the_count_captured_by_begin) {
   CHECK(!replay::detail::replay_slot(3).has_value());
   replay::replay_for({});
   CHECK(replay::detail::snapshot_added_count() == 0);
+}
+
+// ---- Upstream #5710 and #5663: the PE headers and the relocations, bounded ----
+
+namespace {
+// A DOS header pointing at 0x40, "PE\0\0" there, a file header with SizeOfOptionalHeader `size_of_opt`, and the
+// file `total` bytes long.
+std::vector<u8> minimal_pe_header(u16 size_of_opt, usize total) {
+  std::vector<u8> buf(total, 0);
+  const u32 lfanew = 0x40;
+  std::memcpy(buf.data() + 0x3C, &lfanew, 4);
+  std::memcpy(buf.data() + lfanew, "PE\0\0", 4);
+  std::memcpy(buf.data() + lfanew + 4 + 16, &size_of_opt, 2);
+  return buf;
+}
+}  // namespace
+
+TEST(loader_prepare_rejects_missing_or_truncated_nt_headers) {
+  namespace d = larp::loader::detail;
+  std::vector<u8> buf(0x3C + 4, 0);
+  const u32 lfanew = 0x40;
+  std::memcpy(buf.data() + 0x3C, &lfanew, 4);
+  CHECK(!d::file_header_offset(buf).has_value());
+  CHECK(!d::optional_header_offset(buf).has_value());
+  std::vector<u8> nope(0x40 + 4 + 20, 0);
+  std::memcpy(nope.data() + 0x3C, &lfanew, 4);
+  std::memcpy(nope.data() + 0x40, "NOPE", 4);
+  CHECK(!d::file_header_offset(nope).has_value());
+  CHECK(!d::optional_header_offset(nope).has_value());
+  // A whole header: both found.
+  const std::vector<u8> ok = minimal_pe_header(240, 0x40 + 4 + 20 + 240);
+  CHECK(d::file_header_offset(ok) == std::optional<usize>(0x44));
+  CHECK(d::optional_header_offset(ok) == std::optional<usize>(0x58));
+  // The right signature with the file header one byte short of the file's end: none; exactly at it: found.
+  for (const usize size : {usize{0x40 + 4 + 19}, usize{0x40 + 4 + 20}}) {
+    std::vector<u8> sig(size, 0);
+    std::memcpy(sig.data() + 0x3C, &lfanew, 4);
+    std::memcpy(sig.data() + 0x40, "PE\0\0", 4);
+    CHECK(d::file_header_offset(sig).has_value() == (size == 0x40 + 4 + 20));
+  }
+}
+
+TEST(loader_prepare_rejects_an_optional_header_truncated_by_the_file_end) {
+  const usize opt = 0x40 + 4 + 20;
+  const std::vector<u8> buf = minimal_pe_header(240, opt + 240 - 1);
+  CHECK(!larp::loader::detail::optional_header_offset(buf).has_value());
+}
+
+TEST(loader_prepare_dir64_target_rejects_page_offset_overflow) {
+  namespace d = larp::loader::detail;
+  CHECK(!d::dir64_target(0xFFFFFFFFu - 0x7FF, 0xA800).has_value());
+  CHECK(d::dir64_target(0x2000, 0xA123) == std::optional<u32>(0x2123));
+  CHECK(!d::dir64_target(0xFFFFFFFFu, 0x9800).has_value());
+  CHECK(!d::tls_callbacks_rva(0xFFFFFFFFu - 23).has_value());
+  CHECK(d::tls_callbacks_rva(0x2000) == std::optional<u32>(0x2018));
+  // Only DIR64 entries patch: HIGHLOW (3) and ABSOLUTE (0) at a page that fits are none.
+  CHECK(!d::dir64_target(0x2000, 0x3123).has_value() && !d::dir64_target(0x2000, 0x0123).has_value());
+  // The exact fits at the top of the 4 GiB: found, one past them: none.
+  CHECK(d::dir64_target(0xFFFFFFFFu - 0x800, 0xA800) == std::optional<u32>(0xFFFFFFFFu));
+  CHECK(d::tls_callbacks_rva(0xFFFFFFFFu - 24) == std::optional<u32>(0xFFFFFFFFu));
 }
