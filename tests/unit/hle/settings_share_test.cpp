@@ -1,4 +1,4 @@
-// The settings export's format (larp-hle settings/share.rs's tests at 06c7b857, as far as LarpCity Neo's menu goes:
+// The settings export's format (larp-hle settings/share.rs's tests at 06c7b857, as far as LXlarp++'s menu goes:
 // it takes [settings] and the classic style; the rest is checked and skipped), and an import through the menu.
 #include <windows.h>
 
@@ -113,8 +113,8 @@ TEST(settings_share_what_neo_does_not_have_is_checked_and_skipped) {
   CHECK((skipped_keys(p) == std::vector<std::string>{"menu.style", "menu.see", "menu.advisor", "controls.profile",
                                                      "controls.sensitivity", "controls.vehicle_auto_center",
                                                      "controls.move_up"}));
-  CHECK(p.skipped[0].second == "the new look is not in LarpCity Neo yet");
-  CHECK(p.skipped[3].second == "controls.ini is not written by LarpCity Neo yet");
+  CHECK(p.skipped[0].second == "the new look is not in LXlarp++ yet");
+  CHECK(p.skipped[3].second == "controls.ini is not written by LXlarp++ yet");
 }
 
 TEST(settings_share_machine_specific_keys_and_paths_are_never_imported) {

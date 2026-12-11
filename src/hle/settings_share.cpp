@@ -161,13 +161,13 @@ Plan plan(std::span<const Line> lines, ChoiceOf choice_of) {
         if (v == "classic") {
           ++plan.classic_style;
         } else if (v == "new") {
-          plan.skipped.emplace_back(name, "the new look is not in LarpCity Neo yet");
+          plan.skipped.emplace_back(name, "the new look is not in LXlarp++ yet");
         } else {
           not_a_value(plan, name, l->value);
         }
       } else {
         // The menu's own file (see, text, console) and its start options: not in this build's menu.
-        plan.skipped.emplace_back(name, "not in LarpCity Neo's menu yet");
+        plan.skipped.emplace_back(name, "not in LXlarp++'s menu yet");
       }
     } else if (l->section == kControlsSection) {
       // Checked as the Rust checks them, then skipped: this build does not write controls.ini.
@@ -186,7 +186,7 @@ Plan plan(std::span<const Line> lines, ChoiceOf choice_of) {
         ok = gi::controls::parse_auto_center(l->value).has_value();
       }
       if (ok) {
-        plan.skipped.emplace_back(name, "controls.ini is not written by LarpCity Neo yet");
+        plan.skipped.emplace_back(name, "controls.ini is not written by LXlarp++ yet");
       } else {
         not_a_value(plan, name, l->value);
       }

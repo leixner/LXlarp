@@ -10,7 +10,7 @@
 // and no memory budget. On import an unknown key is ignored, a value the option does not take is skipped, and so is
 // an excluded key or a value that is a path, even if a hand-made file has them.
 //
-// LarpCity Neo's menu has the classic panel only and does not write controls.ini nor the menu's own file
+// LXlarp++'s menu has the classic panel only and does not write controls.ini nor the menu's own file
 // (settings_menu.inc): of [menu] it takes `style = classic`, and every other value of [menu] and [controls] it
 // checks as the Rust does and then skips, saying so; its export has [settings], the menu's style and the Controls
 // tab's values it can read.
