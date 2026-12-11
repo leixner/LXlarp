@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include "larp/core/hash.h"
@@ -844,13 +845,37 @@ void wait_budgeted(const Pending& p, u64 frame, Duration budget) {
   run_with_frame_budget(s.budgeted_mu, s.budgeted, budget, frame, [&](Duration left) { until_made(p, left); });
 }
 
-std::shared_ptr<Pending> next(usize worker) {
+// The next pipeline for `worker`, or none once the phase has no place for it (leaves_for_phase).
+std::shared_ptr<Pending> next(usize worker, usize steady, usize in_play) {
   State& s = state();
-  std::unique_lock lock(s.queue_mu);
-  for (;;) {
-    if (auto p = s.queue.pop(worker)) return p;
-    s.available.wait(lock);
-  }
+  return detail::wait_or_retire(
+      s.queue_mu, s.available,
+      [&] {
+        return detail::leaves_for_phase(worker, steady, in_play, g_hold.load(std::memory_order_acquire),
+                                        g_phases_done.load(std::memory_order_acquire));
+      },
+      [&] { return s.queue.pop(worker); });
+}
+
+// Sets a phase flag (the hold, the render phases built) and wakes every waiting worker (publish_phase_flag).
+void publish_phase(std::atomic<bool>& flag, bool value) {
+  State& s = state();
+  detail::publish_phase_flag(s.queue_mu, s.available, flag, value);
+}
+
+// LarpCity Neo: upstream's cap of two workers in play is behind LARP_NEO_WORKERS_IN_PLAY_CAP=1 (off by default)
+// until it is gated; without it the in-play count is the steady one, as in the release.
+usize neo_in_play_workers_for(usize steady) {
+  static const bool on = [] {
+    const auto v = env("LARP_NEO_WORKERS_IN_PLAY_CAP");
+    const bool asked = detail::parse_workers_in_play_cap(v ? std::optional<std::string_view>(*v) : std::nullopt);
+    LARP_LOG(Info, "gpu",
+             "neo: pipeline workers capped at 2 after the world's load (upstream #3740) (LARP_NEO_WORKERS_IN_PLAY_CAP, "
+             "off unless 1)",
+             log_arg("on", asked));
+    return asked;
+  }();
+  return on ? detail::in_play_workers_for(steady) : steady;
 }
 
 // Installed physical RAM in GiB (rounded down), or none if unavailable.
@@ -863,9 +888,10 @@ std::optional<u64> total_ram_gib() {
 
 // How many workers make pipelines (default_workers_for), and how many while
 // the title is held at its menu (hold_workers_for): of the second count,
-// those past the first leave when the hold ends. LARP_PRELOAD_THREADS (or
-// LARP_PRELOAD_CPU) sets one count for both.
-std::pair<usize, usize> worker_count() {
+// those past the first leave when the hold ends; and how many stay once the render phases are built (in_play).
+// LARP_PRELOAD_THREADS (or LARP_PRELOAD_CPU) sets one count for the first two; the third is capped on its own, so a
+// launcher's LARP_PRELOAD_THREADS=high has workers leave in play too.
+std::tuple<usize, usize, usize> worker_count() {
   const unsigned hardware = std::thread::hardware_concurrency();
   const usize logical = hardware == 0 ? 4 : hardware;
   const auto ram_gib = total_ram_gib();
@@ -874,10 +900,11 @@ std::pair<usize, usize> worker_count() {
   const auto asked = detail::asked_workers(view(value), logical);
   const usize workers = asked ? *asked : detail::default_workers_for(logical, ram_gib);
   const usize while_held = asked ? *asked : detail::hold_workers_for(logical, ram_gib);
+  const usize in_play = neo_in_play_workers_for(workers);
   LARP_LOG(Info, "gpu", "host pipeline workers: started", log_arg("workers", workers),
-           log_arg("while_held", while_held), log_arg("logical", logical),
+           log_arg("while_held", while_held), log_arg("in_play", in_play), log_arg("logical", logical),
            log_arg("ram_gib", ram_gib ? "Some(" + std::to_string(*ram_gib) + ")" : std::string("None")));
-  return {workers, while_held};
+  return {workers, while_held, in_play};
 }
 
 void finished();
@@ -888,14 +915,14 @@ void finished();
 // little to do itself.
 bool workers() {
   static const bool running = [] {
-    const auto [steady, while_held] = worker_count();
+    const auto [steady, while_held, in_play] = worker_count();
     const usize stack =
         detail::worker_stack(view(env("LARP_WORKER_STACK_MB")), thread::under_wine()).value_or(0);
     bool any = false;
     for (usize i = 0; i < while_held; ++i) {
       const bool spawned = pipeline::detail::spawn(
           "larp-pipelines-" + std::to_string(i),
-          [i, steady = steady] {
+          [i, steady = steady, in_play = in_play] {
             register_worker(i);
             // Its lock and mark; a worker past them has its own, which no
             // waiter raises by.
@@ -905,12 +932,12 @@ bool workers() {
             std::atomic<u8>& mark = i < kBoostable ? g_boosted[i] : spare_mark;
             std::optional<bool> raised;
             for (;;) {
-              if (detail::leaves(i, steady, holding_input())) {
+              const auto asked = Clock::now();
+              const std::shared_ptr<Pending> p = next(i, steady, in_play);
+              if (p == nullptr) {
                 g_workers.fetch_sub(1, kRelaxed);
                 return;
               }
-              const auto asked = Clock::now();
-              const std::shared_ptr<Pending> p = next(i);
               // A draw asked for it before this worker took it: a title
               // thread may be waiting for it since it was queued, and found no
               // maker to raise then. Raised from the start, and set back after it.
@@ -1042,7 +1069,7 @@ void progress() {
         if (hold && g_listed_queued.load(kRelaxed) &&
             Clock::now() - *empty_since >= milliseconds(g_hold_empty_ms.load(kRelaxed))) {
           note_hold_ended();
-          g_hold.store(false, kRelaxed);
+          publish_phase(g_hold, false);
           const auto [hits, misses] = shader_cache::counts();
           const auto translating = translation_ns();
           // The `_s` times are thread-seconds summed over every thread since
@@ -1087,7 +1114,7 @@ void progress() {
   if (!spawned) {
     LARP_LOG(Warn, "gpu", "pipelines: no thread for their progress, the title is not held at its menu");
     note_hold_ended();
-    g_hold.store(false, kRelaxed);
+    publish_phase(g_hold, false);
   }
 }
 
@@ -1405,7 +1432,7 @@ void wait_until_all_made() {
   g_at_phases.store(true, kRelaxed);
   while (g_waiting.load(kRelaxed) > 0) Sleep(50);
   g_at_phases.store(false, kRelaxed);
-  g_phases_done.store(true, kRelaxed);
+  publish_phase(g_phases_done, true);
   LARP_LOG(Info, "gpu",
            "pipelines: the title's render phases are built, it was held until every queued pipeline was made",
            log_arg("queued_at_its_start", queued), log_arg("ms", millis(since(began))));
@@ -1522,6 +1549,12 @@ bool parse_raise_in_hold(std::optional<std::string_view> value) {
   if (!value) return false;
   const std::string v = lower(trim(*value));
   return v == "normal" || v == "1";
+}
+
+bool parse_workers_in_play_cap(std::optional<std::string_view> value) {
+  if (!value) return false;
+  const std::string v = lower(trim(*value));
+  return v == "1" || v == "on";
 }
 
 // kBoostChecking is stored before `still_making` looks, as the worker gives
