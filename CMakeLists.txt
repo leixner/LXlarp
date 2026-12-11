@@ -554,6 +554,7 @@ if(LARP_TESTS)
     tests/unit/core/platform_test.cpp
     tests/unit/core/log_test.cpp
     tests/unit/core/config_test.cpp
+    tests/unit/core/switch_test.cpp
     tests/unit/core/flat_map_test.cpp
     tests/unit/core/hier_bitset_test.cpp
     tests/unit/core/interval_map_test.cpp
@@ -571,6 +572,7 @@ if(LARP_TESTS)
     tests/unit/loader/vehicle_notch_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
+    tests/unit/hle/placement_test.cpp
     tests/unit/hle/hle2_test.cpp
     tests/unit/hle/hle3_test.cpp
     tests/unit/hle/hle4_test.cpp
