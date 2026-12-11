@@ -1,6 +1,8 @@
 // fsrfg.rs (rel-src 06c7b857), whole: see gpu/fsrfg.h. The runtime's calls go through ffx (or FsrfgCalls' entries).
 #include "larp/gpu/fsrfg.h"
 
+#include <algorithm>
+#include <cctype>
 #include <format>
 #include <mutex>
 
@@ -82,6 +84,95 @@ struct Context::Handle {
   }
 };
 
+namespace detail {
+
+namespace {
+
+std::string_view trim_view(std::string_view s) noexcept {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front())) != 0) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back())) != 0) s.remove_suffix(1);
+  return s;
+}
+
+bool same_ignoring_case(std::string_view a, std::string_view b) noexcept {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+           return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+         });
+}
+
+}  // namespace
+
+std::vector<u32> version_tuple(std::string_view name) {
+  std::vector<u32> parts;
+  std::string_view rest = trim_view(name);
+  for (;;) {
+    const usize dot = rest.find('.');
+    const std::string_view part = rest.substr(0, dot);
+    u64 value = 0;
+    bool any = false;
+    for (const char c : part) {
+      if (c < '0' || c > '9') break;
+      value = value * 10 + static_cast<u64>(c - '0');
+      any = true;
+      if (value > 0xFFFF'FFFFull) {  // past u32: the Rust's parse fails, 0
+        any = false;
+        break;
+      }
+    }
+    // (A part whose digits overflow reads 0, as the Rust's parse::<u32> fails.)
+    if (!any) value = 0;
+    parts.push_back(static_cast<u32>(value));
+    if (dot == std::string_view::npos) break;
+    rest.remove_prefix(dot + 1);
+  }
+  return parts;
+}
+
+bool version_matches(std::string_view requested, std::string_view offered) noexcept {
+  const std::string_view req = trim_view(requested);
+  const std::string_view off = trim_view(offered);
+  if (req.empty()) return false;
+  if (same_ignoring_case(off, req)) return true;
+  return off.size() > req.size() && same_ignoring_case(off.substr(0, req.size()), req) && off[req.size()] == '.';
+}
+
+std::optional<Provider> resolve_version_override(ffx::Library library, const std::optional<std::string>& requested,
+                                                 const Offered& offered) {
+  if (library != ffx::Library::Amd || !requested) return std::nullopt;
+  const std::string_view req = trim_view(*requested);
+  if (req.empty()) return std::nullopt;
+  const Provider* best = nullptr;
+  for (const Provider& p : offered) {
+    // The last of equal versions wins, as Rust's max_by keeps the last maximum.
+    if (version_matches(req, p.second) && (best == nullptr || !(version_tuple(p.second) < version_tuple(best->second))))
+      best = &p;
+  }
+  if (best != nullptr) {
+    say_line(1, std::format("frame generation: LARP_FSR_FG_VERSION selected a provider requested={} selected={} id={}",
+                            req, best->second, best->first));
+    return *best;
+  }
+  std::string list;
+  for (const Provider& p : offered) list += (list.empty() ? "" : ", ") + p.second;
+  say_line(2, std::format("frame generation: LARP_FSR_FG_VERSION matched no offered provider, using the runtime's "
+                          "default requested={} offered={}",
+                          req, list));
+  return std::nullopt;
+}
+
+Offered fallback_providers(const Offered& offered) {
+  if (offered.size() <= 1) return {};
+  Offered sorted = offered;
+  std::stable_sort(sorted.begin(), sorted.end(),
+                   [](const Provider& a, const Provider& b) { return version_tuple(b.second) < version_tuple(a.second); });
+  sorted.erase(sorted.begin());
+  return sorted;
+}
+
+void say_line(int level, const std::string& text) { say(level, text); }
+
+}  // namespace detail
+
 ffx::Library Context::library() const noexcept { return handle_->library; }
 
 u64 Context::next_frame() const noexcept { return handle_->next.load(std::memory_order_relaxed); }
@@ -101,12 +192,39 @@ std::expected<Context, std::string> Context::make(ffx::Library library, std::arr
   desc.display = size;
   desc.max_render = render;
   desc.format = ffx::surface_format(static_cast<u32>(format));
-  ffx::Context handle = nullptr;
-  // A chain of descriptions that live until the call returns; no allocation callbacks.
-  const u32 result = api->create(&handle, &desc.header, nullptr);
-  if (result != ffx::kOk || handle == nullptr) {
-    return std::unexpected(std::format("the context could not be made (FidelityFX {})", result));
+  // The AMD runtime's offered providers, asked for once and only when needed.
+  std::optional<detail::Offered> offered;
+  const auto offered_now = [&]() -> const detail::Offered& {
+    if (!offered) {
+      offered = library != ffx::Library::Amd ? detail::Offered{}
+                : calls().versions           ? calls().versions(library, ffx::kCreateFramegeneration)
+                                             : ffx::versions(library, ffx::kCreateFramegeneration);
+    }
+    return *offered;
+  };
+  std::optional<detail::Provider> pinned;
+  if (library == ffx::Library::Amd) {
+    const std::optional<std::string> requested = calls().fg_version ? calls().fg_version() : ffx::fg_version_wanted();
+    if (requested && !requested->empty()) pinned = detail::resolve_version_override(library, requested, offered_now());
   }
+  const auto try_create = [&](std::optional<u64> override_id) -> std::expected<ffx::Context, std::string> {
+    ffx::OverrideVersion ov;
+    ov.header = ffx::Header{ffx::kOverrideVersion, nullptr};
+    ov.version = override_id.value_or(0);
+    backend->header.next = override_id ? &ov.header : nullptr;
+    ffx::Context made = nullptr;
+    // A chain of descriptions that live until the call returns; no allocation callbacks.
+    const u32 result = api->create(&made, &desc.header, nullptr);
+    backend->header.next = nullptr;
+    if (result != ffx::kOk || made == nullptr) {
+      return std::unexpected(std::format("the context could not be made (FidelityFX {})", result));
+    }
+    return made;
+  };
+  std::expected<ffx::Context, std::string> created =
+      detail::create_with_fallback(library, pinned, offered_now, try_create);
+  if (!created) return std::unexpected(std::move(created.error()));
+  ffx::Context handle = *created;
   // (DittoSR's own context answers no version query.)
   std::optional<std::string> named =
       calls().provider ? calls().provider(library, &handle) : ffx::provider(library, &handle);

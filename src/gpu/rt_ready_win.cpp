@@ -102,6 +102,31 @@ ReadyCalls real_ready_calls() noexcept {
     if (!b || b->buffer == nullptr) return std::nullopt;
     return std::pair<HostRef, u8*>(held(b->buffer), b->data);
   };
+  c.uav_buffer = [](u64 size) -> HostRef {
+    host::Host* h = host::host();
+    if (h == nullptr) return nullptr;
+    // (The caller's reference, which `held` takes.)
+    return held(h->uav_buffer(hostmem::Pool::RayTracing, size));
+  };
+  c.counts_on_card = [] {
+    // LarpCity Neo: upstream's change is behind LARP_NEO_RT_COUNTS_ON_CARD until it is gated; without it the
+    // buffer is the release's (memory the CPU maps, zeroed).
+    static const bool on = [] {
+      char value[16];
+      const DWORD n = GetEnvironmentVariableA("LARP_NEO_RT_COUNTS_ON_CARD", value, sizeof value);
+      std::string_view v = n != 0 && n < sizeof value ? std::string_view(value, n) : std::string_view();
+      while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+      while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n'))
+        v.remove_suffix(1);
+      const bool asked = v == "1" || (v.size() == 2 && _strnicmp(v.data(), "on", 2) == 0);
+      log_text(Level::Info, "larp_gpu::neo",
+               std::format("neo: the ray-tracing counts buffer in the card's memory (upstream #2335) "
+                           "(LARP_NEO_RT_COUNTS_ON_CARD, off unless 1) on={}",
+                           asked));
+      return asked;
+    }();
+    return on;
+  };
   c.heaps_buffer = [](const HostRef& d, u64 size, u32 state) {
     return held(heaps::buffer(as<ID3D12Device>(d), heaps::Kind::Card, static_cast<heaps::Pool>(hostmem::Pool::RayTracing),
                               size, state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));

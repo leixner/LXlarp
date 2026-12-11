@@ -1,6 +1,7 @@
 // Heaps and resources through the device's table: sizes, memory, the tables
 // by address, and (where the host has a D3D12 device) host copies and twins
 // made by the host's System32 d3d12.dll.
+#include <algorithm>
 #include <windows.h>
 #include <d3d12.h>
 
@@ -1063,4 +1064,60 @@ TEST(gpu_resource_desc1_sampler_feedback_is_refused) {
     CHECK(rs::create_at_address(nullptr, 0, one, 0, nullptr, &rs::kResourceIids[0], &out) == ob::kNotImpl);
     CHECK(out == nullptr);
   }
+}
+
+// ---- Upstream #5557: a texture's layouts, its barriers' ranges saturated and bounded ----
+
+namespace {
+constexpr u32 kMaxU32 = 0xFFFF'FFFFu;
+using LayoutRanges = std::vector<std::pair<std::array<u32, 6>, u32>>;
+}  // namespace
+
+TEST(gpu_resource_layouts_stated_saturates_overflowing_subresource_ranges) {
+  const std::array<u32, 3> shape{4, 3, 2};
+  rs::SubresourceLayouts layouts{10, {}};
+  // A first mip, slice or plane past 0 with a count of u32 max saturates instead of wrapping.
+  layouts.stated(shape, {1, kMaxU32, 0, 1, 0, 1}, 20);
+  LayoutRanges r = layouts.ranges();
+  REQUIRE(r.size() == 24);
+  CHECK(r[0].second == 10);
+  CHECK((r[1].second == 20 && r[2].second == 20 && r[3].second == 20));
+  CHECK(std::all_of(r.begin() + 4, r.end(), [](const auto& e) { return e.second == 10; }));
+  layouts.stated(shape, {0, 1, 1, kMaxU32, 0, 1}, 30);
+  r = layouts.ranges();
+  CHECK((r[0].second == 10 && r[4].second == 30 && r[8].second == 30 && r[12].second == 10));
+  layouts.stated(shape, {0, 1, 0, 1, 1, kMaxU32}, 40);
+  r = layouts.ranges();
+  CHECK((r[12].second == 40 && r[16].second == 10));
+}
+
+TEST(gpu_resource_layouts_stated_collapses_full_ranges_and_whole_barrier) {
+  const std::array<u32, 3> shape{3, 2, 2};
+  rs::SubresourceLayouts layouts{1, {}};
+  const LayoutRanges whole7{{br::kWhole, 7}}, whole5{{br::kWhole, 5}}, whole9{{br::kWhole, 9}};
+  layouts.stated(shape, {0, 3, 0, 2, 0, 2}, 7);
+  CHECK(layouts.ranges() == whole7);
+  layouts.stated(shape, {2, 0, 0, 0, 0, 0}, 8);
+  CHECK(layouts.ranges().size() == 12);
+  layouts.stated(shape, {0, kMaxU32, 0, kMaxU32, 0, kMaxU32}, 5);
+  CHECK(layouts.ranges() == whole5);
+  layouts.stated(shape, {1, 0, 0, 0, 0, 0}, 6);
+  CHECK(layouts.ranges().size() == 12);
+  layouts.stated(shape, br::kWhole, 9);
+  CHECK(layouts.ranges() == whole9);
+}
+
+TEST(gpu_resource_layouts_stated_ignores_empty_out_of_range_and_overflowing_shapes) {
+  const std::array<u32, 3> shape{4, 2, 1};
+  rs::SubresourceLayouts layouts{1, {}};
+  layouts.stated(shape, {99, 0, 0, 0, 0, 0}, 2);
+  layouts.stated(shape, {4, 1, 0, 1, 0, 1}, 2);
+  layouts.stated(shape, {0, 1, 2, 1, 0, 1}, 2);
+  layouts.stated(shape, {0, 1, 0, 1, 1, 1}, 2);
+  CHECK(layouts.ranges() == (LayoutRanges{{br::kWhole, 1}}));
+  rs::SubresourceLayouts degenerate{3, {}};
+  degenerate.stated({0, 1, 1}, {0, 1, 0, 1, 0, 1}, 4);
+  CHECK(degenerate.ranges() == (LayoutRanges{{br::kWhole, 3}}));
+  degenerate.stated({kMaxU32, kMaxU32, kMaxU32}, {0, 1, 0, 1, 0, 1}, 4);
+  CHECK(degenerate.ranges() == (LayoutRanges{{br::kWhole, 3}}));
 }

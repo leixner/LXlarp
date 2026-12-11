@@ -74,6 +74,16 @@ inline constexpr usize kClasses = 3;
 // the first; where a read or a late write may (the pieces' buffers), the second.
 [[nodiscard]] constexpr i32 tier_of(Class c) noexcept { return c == Class::Geometry ? kTier2 : kTier1; }
 
+// Dedicated VRAM from which streamed geometry buffers are committed whole
+// rather than tile-mapped (upstream larp #5499): 14 GiB, so 16 GB cards whose
+// driver keeps a few dozen MiB back count, and 8-12 GB cards stay sparse.
+// Each UpdateTileMappings on the graphics queue holds the copy queue back
+// (copies_behind_tiles), and that is where streaming hitched.
+inline constexpr u64 kGeometryWholeVram = u64{14} << 30;
+[[nodiscard]] constexpr bool geometry_whole_fits(u64 dedicated_vram) noexcept {
+  return dedicated_vram >= kGeometryWholeVram;
+}
+
 // A piece of a heap's memory with no buffer in it (heaps::Tiles in the program): `held` gives it back when the last
 // reference goes; `heap` (its ID3D12Heap*) and `at` (bytes in it, on a tile) for the mapping.
 struct Piece {
@@ -98,6 +108,8 @@ struct SparseCalls {
   std::optional<std::string> (*env)(const char* name) = nullptr;
   // host::on_wine(). Unset: false.
   bool (*on_wine)() = nullptr;
+  // The host adapter's dedicated VRAM (host::adapter_memory; 0: not known). Unset: 0.
+  u64 (*adapter_memory)() = nullptr;
   // larp_core::switch::on(name). Unset: false.
   bool (*switch_on)(const char* name) = nullptr;
   // The host device's CreateReservedResource of a buffer `width` bytes wide (row-major, unordered access, one

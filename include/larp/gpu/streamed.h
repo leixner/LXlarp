@@ -15,6 +15,8 @@
 // registry holds ranges there.
 #pragma once
 
+#include <atomic>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <utility>
@@ -83,6 +85,69 @@ void install();
 namespace detail {
 // The windows are as at the start (tests).
 void reset() noexcept;
+
+// The windows last told, read without a lock (finals' and texevents' hot
+// paths) and never torn (upstream larp #5538): a sequence lock. A writer
+// makes `seq` odd, stores the three, and makes it even again; a reader takes
+// the three between two equal even reads of `seq`, and waits while it is
+// odd. Writers are one at a time (`write_lock`). Fields public for the tests.
+struct WindowSlot {
+  std::atomic<u64> seq{0};
+  std::atomic<usize> cpu{0};
+  std::atomic<usize> size{0};
+  std::atomic<usize> gpu{0};
+  std::mutex write_lock;
+
+  [[nodiscard]] Windows snapshot() const noexcept {
+    for (;;) {
+      const u64 first = seq.load(std::memory_order_acquire);
+      if ((first & 1) != 0) continue;
+      const Windows w{cpu.load(std::memory_order_relaxed), size.load(std::memory_order_relaxed),
+                      gpu.load(std::memory_order_relaxed)};
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (seq.load(std::memory_order_relaxed) == first) return w;
+    }
+  }
+  // The windows, none while the size is 0.
+  [[nodiscard]] std::optional<Windows> windows() const noexcept {
+    const Windows w = snapshot();
+    return w.size != 0 ? std::optional(w) : std::nullopt;
+  }
+  // The window-B address of `at` if it lies in window A.
+  [[nodiscard]] std::optional<usize> alias(usize at) const noexcept {
+    const auto w = windows();
+    if (!w) return std::nullopt;
+    const usize bound = w->bound(at);
+    return bound != at ? std::optional(bound) : std::nullopt;
+  }
+  // Publishes `w`: false where it is what is there already.
+  bool note(Windows w) {
+    if (snapshot() == w) return false;
+    const std::lock_guard hold(write_lock);
+    const Windows now{cpu.load(std::memory_order_relaxed), size.load(std::memory_order_relaxed),
+                      gpu.load(std::memory_order_relaxed)};
+    if (now == w) return false;
+    const u64 at = seq.load(std::memory_order_relaxed);
+    seq.store(at + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    cpu.store(w.cpu, std::memory_order_relaxed);
+    size.store(w.size, std::memory_order_relaxed);
+    gpu.store(w.gpu, std::memory_order_relaxed);
+    seq.store(at + 2, std::memory_order_release);
+    return true;
+  }
+  // Back to none (tests).
+  void clear() noexcept {
+    const std::lock_guard hold(write_lock);
+    const u64 at = seq.load(std::memory_order_relaxed);
+    seq.store(at + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    cpu.store(0, std::memory_order_relaxed);
+    size.store(0, std::memory_order_relaxed);
+    gpu.store(0, std::memory_order_relaxed);
+    seq.store(at + 2, std::memory_order_release);
+  }
+};
 }  // namespace detail
 
 }  // namespace larp::gpu::streamed

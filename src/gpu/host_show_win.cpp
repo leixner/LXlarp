@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host.h"
@@ -68,6 +69,8 @@ std::expected<ID3D12Resource*, WinError> real_back_buffer(void* swap_chain, u32 
 }
 
 i32 real_present(void* swap_chain, u32 interval, u32 flags) {
+  // On the graphics queue, against frame generation's pacer (graphics_queue_lock).
+  const std::lock_guard<std::mutex> hold(graphics_queue_lock());
   return static_cast<IDXGISwapChain3*>(swap_chain)->Present(interval, flags);
 }
 

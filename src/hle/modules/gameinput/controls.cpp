@@ -769,6 +769,7 @@ Controls resolve(Entries entries, const Env& env) {
   c.ads_sensitivity = std::clamp(option("ads_sensitivity", env.ads_sens, 1.0f), 0.1f, 2.0f);
   c.walk_scale = std::clamp(option("walk_scale", env.walk_scale, DEFAULT_WALK_SCALE), 0.1f, 0.95f);
   c.flight_mouse = flag("flight_mouse", env.flight_mouse);
+  c.wheel_radial_panels = flag("wheel_radial_panels", env.wheel_radial_panels);
   c.drag_range = std::clamp(option("stick_drag_range", env.stick_drag_range, DEFAULT_DRAG_RANGE), 50.0f, 5000.0f);
   c.keys = build(entries, walk_env);
 

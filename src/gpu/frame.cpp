@@ -30,7 +30,7 @@ std::atomic<u64> g_frame{0};
 std::atomic<u64> g_last[3];
 
 std::atomic<void (*)()> g_host_tick{nullptr}, g_stall_start{nullptr}, g_reflex{nullptr};
-std::atomic<void (*)(u64)> g_slept{nullptr};
+std::atomic<void (*)(u64)> g_slept{nullptr}, g_pressure_tick{nullptr};
 
 std::atomic<u64>& last(u32 kind) { return g_last[std::min<usize>(kind, 2)]; }
 
@@ -45,6 +45,7 @@ void set_frame_hooks(const FrameHooks& h) noexcept {
   g_stall_start.store(h.stall_start, std::memory_order_release);
   g_reflex.store(h.reflex_submit_begin, std::memory_order_release);
   g_slept.store(h.slept, std::memory_order_release);
+  g_pressure_tick.store(h.pressure_tick, std::memory_order_release);
 }
 
 namespace detail {
@@ -124,6 +125,7 @@ Hresult wait(const void*, u32 kind, u32 timeout_ms, const u8*, u32 flags, u64* t
     const u64 frame = g_frame.fetch_add(1, std::memory_order_relaxed) + 1;
     LARP_FRAME_MARK;
     call(g_host_tick);
+    if (const auto pressure = g_pressure_tick.load(std::memory_order_acquire)) pressure(frame);
     call(g_stall_start);
     call(g_reflex);
     if (token != nullptr) *token = frame;

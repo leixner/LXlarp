@@ -110,3 +110,49 @@ TEST(watch_reads_and_changes_wait_for_each_other) {
   gw::set_watch_calls(before);
   gw::detail::reset_for_tests();
 }
+
+// Upstream #5414: under Wine only views and holes are guarded; a block with any page of other memory is left alone.
+TEST(watch_only_committed_memory_that_is_no_view_is_other_memory) {
+  using gw::Piece;
+  CK(gw::piece_of(gw::kMemCommit, gw::kMemMapped) == Piece::View);
+  CK(gw::piece_of(gw::kMemCommit, 0x20000) == Piece::Other);  // MEM_PRIVATE: a thread's stack, a heap
+  CK(gw::piece_of(gw::kMemReserve, gw::kMemMapped) == Piece::Hole);
+  CK(gw::piece_of(gw::kMemReserve, 0x20000) == Piece::Hole && gw::piece_of(gw::kMemFree, 0) == Piece::Hole);
+}
+
+TEST(watch_a_block_with_a_page_of_other_memory_in_it_is_other_memory) {
+  using gw::Piece;
+  using R = gw::PieceRun;
+  const usize b = gw::kBlock;
+  // A view, then another allocation, then a view.
+  const std::vector<R> three{{10 * b, 12 * b, Piece::View}, {12 * b, 14 * b, Piece::Other}, {14 * b, 16 * b, Piece::View}};
+  CK(gw::block_runs(10, 16, three) == std::vector<R>{{10, 12, Piece::View}, {12, 14, Piece::Other}, {14, 16, Piece::View}});
+  // Regions that meet inside a block: the block is the later kind.
+  const std::vector<R> meet{{10 * b, 11 * b + 4096, Piece::View}, {11 * b + 4096, 13 * b, Piece::Other}};
+  CK(gw::block_runs(10, 13, meet) == std::vector<R>{{10, 11, Piece::View}, {11, 13, Piece::Other}});
+  // A view with a hole in a block stays a view, and what no region names is a hole.
+  const std::vector<R> holed{{10 * b, 10 * b + 4096, Piece::Hole}, {10 * b + 4096, 11 * b, Piece::View}};
+  CK(gw::block_runs(10, 12, holed) == std::vector<R>{{10, 11, Piece::View}, {11, 12, Piece::Hole}});
+  CK(gw::block_runs(5, 5, holed).empty());
+}
+
+TEST(watch_pieces_ask_the_system_and_a_failed_query_is_other_memory) {
+  const gw::WatchCalls before = gw::watch_calls();
+  gw::WatchCalls calls;
+  // Blocks 20..24 a view, 24..26 private, from 26 the query fails.
+  calls.virtual_query = [](usize at, gw::Region* info) -> usize {
+    const usize b = gw::kBlock;
+    if (at >= 26 * b) return 0;
+    const bool view = at < 24 * b;
+    info->base = view ? 20 * b : 24 * b;
+    info->size = view ? 4 * b : 2 * b;
+    info->state = gw::kMemCommit;
+    info->type = view ? gw::kMemMapped : 0x20000;
+    return sizeof(gw::Region);
+  };
+  gw::set_watch_calls(calls);
+  using gw::Piece;
+  CK(gw::pieces(21, 28) == std::vector<gw::PieceRun>{{21, 24, Piece::View}, {24, 28, Piece::Other}});
+  CK(gw::pieces(20, 23) == std::vector<gw::PieceRun>{{20, 23, Piece::View}});
+  gw::set_watch_calls(before);
+}
