@@ -1,5 +1,7 @@
 # LarpCity C++ rewrite: design document
 
+> **Status note (LXlarp++):** This document is LarpCity Neo's original target-architecture specification, written before the project pivoted to the hybrid strangler-fig layout. For the current module tree, build presets (`MSVC` + `Ninja`, vendored `third_party/`), and C++/Rust boundary, see `design/HYBRID.md`. Fork-specific architecture and process decisions live under `design/decisions/`.
+
 Target tree: this repository. Reference: `ref/structure-compact.md` (Rust, ~196k lines, 11 crates).
 
 ## 0. Decisions at a glance, and assumptions
@@ -337,7 +339,7 @@ The Rust layer asks the kernel per range (19,592 calls in one frame's refresh in
 - `PageDir` is a two-level radix table over the 40-bit title address space at 4 KiB granularity. It is reserved sparse and committed on demand. Each entry is `{u32 last_written_epoch; u16 region; u8 class; u8 flags}`. Lookup is O(1) with no lock; writers are the scan job and the VEH handler, using atomic stores.
 - A global `scan_epoch` E advances once per prepare.
 - The scan job runs one `GetWriteWatch(RESET)` per reservation over its interest set, and stamps written pages with E. The interest set is the pages some mirror has copied, kept as a hierarchical bitset and merged with a gap tolerance, as `AHEAD_GAP` does today.
-- A guarded block's first-write fault stamps E+1 and unprotects it, by CAS on a per-block state; there is no `GUARDS` mutex.
+- A guarded block's first-write fault stamps `E+1` and unprotects it, by CAS on a per-block state (`Guarded → Written`); there is no `GUARDS` mutex. Re-arming a `Written` block is never done concurrently with title writes without re-checking: either the block stays unprotected for the rest of its active window and falls back to Hot/XXH3 comparison, or the submit thread re-arms it only after stamping `E+1` *after* `VirtualProtect` returns so any write racing the re-protect is still copied on the next prepare.
 - Each mirror keeps `copied_epoch` per 64 KiB chunk. Refresh of a range copies a page iff `last_written > copied`, then sets `copied = E`. A write racing the copy is caught by the next scan (stamped E+1, which is greater than E), so the invariant holds without the journal.
 - **Adaptive classes per page**:
   - A page dirty in 8 consecutive scans becomes Hot. It leaves the interest set (no syscalls, no faults) and is copied at every use. If the destination is a card buffer and the range is 64 KiB or more, an XXH3 compare suppresses the upload when the bytes are unchanged.
@@ -367,7 +369,7 @@ Snapshots disappear as a concept. A byte range is either captured at record or c
 **The governor**
 - Inputs: `IDXGIAdapter3::QueryVideoMemoryInfo(LOCAL)` once per frame, plus `RegisterVideoMemoryBudgetChangeNotificationEvent` for an immediate reaction.
 - Derived figures:
-  - `untracked = EMA(os_usage − Σ accounts)` (driver-internal allocations);
+  - `untracked = clamp(EMA(max(0, signed(os_usage) − signed(Σ accounts))), 0, untracked_cap)` (driver-internal allocations; clamped because `QueryVideoMemoryInfo` lags behind allocations/evictions and can transiently report `os_usage < Σ accounts`, and capped so transient WDDM spikes do not collapse `target` on 8 GB cards);
   - `target = budget − max(256 MiB, 5%) − untracked_reserve`;
   - `hard = budget − 96 MiB`.
 - A user cap is still honoured (`cardmem::ask`).
@@ -525,7 +527,7 @@ The Rust key includes a hash of every translator source file, so any edit retran
   - pass ids P1–P12;
   - each lowering rule family actually executed;
   - each analysis that changed the result;
-  - each by-hash rule that matched (rule content hash);
+  - the per-`ProgramId` `by-hash` rule digest (including a sentinel when no rule matched, so adding a *new* `by-hash` rule for an existing `ProgramId` invalidates its cached entry);
   - each `Variant` field read.
 - A trace is a sorted vector of `(RuleId u16, version u16)`.
 - An entry is stored under `(ContainerId, variant-hash)` as `{trace, HostShaderId, HostShader payload}`.
@@ -645,7 +647,7 @@ Further rules:
 - **Batching.** Entries accumulate in `BarrierBatch` and flush only before the next draw, dispatch, copy, clear or close, as one `Barrier()` call with up to three groups.
 - **Subsumption within a batch**, by a small open-addressing map on `(resource, subresource range)`:
   - A→B followed by B→C collapses to A→C;
-  - A→B→A cancels (unless a discard flag is present);
+  - A→B→A drops the redundant layout transition (unless a discard flag is present), but preserves any pending write visibility/execution dependency from the first transition's `SyncBefore`/`AccessBefore` to the second's `SyncAfter`/`AccessAfter` as a same-layout barrier;
   - duplicates are dropped;
   - adjacent subresource ranges with equal transitions are merged.
 - **A per-subresource state machine**, for the layer's own operations only (uploads, copies, upscaler inputs, readbacks). The title drives its own layouts.
@@ -764,14 +766,14 @@ for (chunk : chunks(range)) {                       // 64 KiB
 }
 ```
 
-**Pager request**:
+**Pager request** (producer invariant: landing updates `free_bytes` *before* `free_epoch.fetch_add(1, release)` so the `acquire` load below synchronizes with `free_bytes`):
 
 ```cpp
 u64 fe = free_epoch.load(acquire);
 if (bytes > free_bytes.load(relaxed) || fail_epoch[cls].load(relaxed) == fe)
-  return refuse_or_park(fe);                        // no lock, no log
+  return refuse_or_park(fe);                        // no lock, no log; 64-bit WaitOnAddress on free_epoch
 { Lock l(arena);
-  if (auto r = buddy.alloc(order)) { free_bytes -= size; return *r; }
+  if (auto r = buddy.alloc(order)) { free_bytes.fetch_sub(size, relaxed); return *r; }
   fail_epoch[cls].store(fe, relaxed); }             // fe read before the attempt: a free in between is not lost
 return refuse_or_park(fe);
 ```
@@ -1174,7 +1176,9 @@ usize written(void* base, usize size, std::span<void*> pages_out, bool reset) no
 namespace larp::thread {
 u32  current_id() noexcept;            void set_name(std::string_view) noexcept;
 void wait_on(const std::atomic<u32>& a, u32 expected, u32 timeout_ms) noexcept;   // WaitOnAddress / futex
+void wait_on(const std::atomic<u64>& a, u64 expected, u32 timeout_ms) noexcept;   // 64-bit WaitOnAddress (e.g. pager free_epoch)
 void wake_one(const std::atomic<u32>&) noexcept;   void wake_all(const std::atomic<u32>&) noexcept;
+void wake_one(const std::atomic<u64>&) noexcept;   void wake_all(const std::atomic<u64>&) noexcept;
 u64  tsc() noexcept;                   double tsc_ns(u64 ticks) noexcept;
 bool under_wine() noexcept;
 }

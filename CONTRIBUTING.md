@@ -17,7 +17,7 @@ We don't merge:
 ## How a pull request gets in
 
 1. **CI must be green.** It builds the C++ tree on Windows (MSVC, Debug, without the Rust GPU layer) and runs `larp_unit` and the `refdiff` tests. `.github/ci/known-failures.txt` lists the tests that already fail on `main`. Any other failure blocks the merge.
-2. **Review by a maintainer other than the author.** A maintainer's own PR also needs another maintainer's approval. While there is only one maintainer, outside reviews count. Review comments are answered with a fix (a new commit, not a force-push, so the review is easy to follow) or a reason.
+2. **Review by a maintainer other than the author.** A maintainer's own PR also needs another maintainer's approval. While there is only one maintainer, outside reviews count (including an existing review on the upstream LarpCity Neo PR when porting it here, provided review comments are addressed and the upstream PR is linked). Review comments are answered with a fix (a new commit, not a force-push, so the review is easy to follow) or a reason.
 3. **Merge.** Squash or merge commit, the reviewer's choice. The author keeps authorship either way.
 
 Nits don't block a merge if the reviewer marks them as nits. They can go in a follow-up.
