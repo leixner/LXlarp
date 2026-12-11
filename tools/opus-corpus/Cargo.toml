@@ -1,0 +1,13 @@
+# `cargo run --release -- ../../tests/unit/formats/opus_pure_corpus.bin` writes the
+# corpus tests/unit/formats/opus_test.cpp compares libopus with (see src/main.rs).
+[package]
+name = "opus-corpus"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The decoder larp-hle (and the C++ runtime before libopus) uses.
+opus-pure = "=0.2.4"
+
+[workspace]

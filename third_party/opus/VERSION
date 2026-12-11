@@ -1,0 +1,23 @@
+libopus 1.5.2 (Xiph.Org Foundation, BSD-3-Clause; see COPYING)
+
+Source: the official release tarball
+  https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+(its checksum is published by Xiph in releases.sha2 next to it).
+
+Kept: the core library only, its files as released (SHA256SUMS below is
+how to confirm that). Not vendored: dnn/, doc/,
+tests/, training/, m4/ and the generated autotools and meson files
+(configure, Makefile.in, meson.build and the like); the build here is CMake.
+
+Checking it against the tarball: SHA256SUMS holds the SHA-256 of every file
+kept, so in the extracted opus-1.5.2 directory
+
+  sha256sum -c path/to/third_party/opus/SHA256SUMS
+
+lists each one as OK, or names what differs.
+
+Built (CMakeLists.txt, before our warning flags): static, float, no
+DRED, OSCE or deep PLC (their dnn/ sources are not here), no programs or
+tests. x86 SIMD stays libopus's default: the SSE/SSE2/SSE4.1/AVX2 paths are
+built and chosen at run time by CPU detection (OPUS_X86_MAY_HAVE_*), which
+only changes speed.
