@@ -45,7 +45,11 @@ if(MSVC)
   # No path of the build machine in what is built: `__FILE__`, `std::source_location` and `assert` name a file
   # from the tree's root (`src\core\log.cpp`), and the program names its .pdb by file name alone, not by the
   # folder it was linked in. (cmake/RustGpu.cmake does the same for the Rust layer.)
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
+  # Optional because sccache treats MSVC's `/d1trimfile:` as a second input file; CI disables it for Debug test builds.
+  option(LARP_TRIM_FILE "Pass /d1trimfile to MSVC so __FILE__ is relative to the source root" ON)
+  if(LARP_TRIM_FILE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
+  endif()
   add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/PDBALTPATH:%_PDB%>")
 else()
   add_compile_options(-Wall -Wextra -Werror -fno-rtti)
