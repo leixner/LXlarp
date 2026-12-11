@@ -329,7 +329,6 @@ void reset_plane_pass() {
   g_pass_done = false;
 }
 
-// String::from_utf8_lossy: each maximal prefix of a sequence that cannot complete is one U+FFFD.
 std::vector<u32> twin_copy_indices(const std::array<u32, 6>& sub, u32 mips, u32 slices) {
   std::vector<u32> out;
   const u64 count = u64{mips} * slices;
@@ -351,6 +350,7 @@ std::vector<u32> twin_copy_indices(const std::array<u32, 6>& sub, u32 mips, u32 
   return out;
 }
 
+// String::from_utf8_lossy: each maximal prefix of a sequence that cannot complete is one U+FFFD.
 std::string utf8_lossy(std::string_view s) {
   std::string out;
   usize i = 0;
