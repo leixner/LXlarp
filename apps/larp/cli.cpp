@@ -7,7 +7,7 @@ namespace larp::app {
 
 namespace {
 
-constexpr std::array<std::string_view, 4> kRustOnly = {"census", "lib-exports", "shader-info", "translate"};
+constexpr std::array<std::string_view, 3> kRustOnly = {"lib-exports", "shader-info", "translate"};
 
 std::unexpected<std::string> fail(std::string text) { return std::unexpected<std::string>(std::move(text)); }
 
@@ -92,6 +92,24 @@ std::expected<InspectArgs, std::string> inspect(std::span<const std::string> arg
   return out;
 }
 
+// `larp census [--strict] [--missing] [PATHS]...`
+std::expected<CensusArgs, std::string> parse_census(std::span<const std::string> args) {
+  CensusArgs out;
+  for (usize i = 0; i < args.size(); ++i) {
+    const std::string_view arg = args[i];
+    if (arg == "--strict") {
+      out.strict = true;
+    } else if (arg == "--missing") {
+      out.missing = true;
+    } else if (arg.starts_with("--")) {
+      return fail("error: unexpected argument '" + std::string(arg) + "' found");
+    } else {
+      out.paths.emplace_back(arg);
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 std::optional<u64> parse_budget_mb(std::string_view value) noexcept {
@@ -129,6 +147,8 @@ std::string_view usage() noexcept {
          "            larp inspect <FILE> [--imports] [--exports]\n"
          "              --imports  List every imported function\n"
          "              --exports  List every exported function\n"
+         "  census    Aggregate imports of every PE image under the given paths (defaults to LARP_GAME_DIR)\n"
+         "            larp census [--strict] [--missing] [PATHS]...\n"
          "\n"
          "Options:\n"
          "      --lang <TAG>  Display language (e.g. en, de, fr, es, pl, pt-BR, ru, tr, zh-CN, zh-TW, auto)\n"
@@ -186,6 +206,14 @@ std::expected<Cli, std::string> parse(std::span<const std::string> args) {
     if (!parsed) return fail(std::move(parsed.error()));
     cli.command = Command::Inspect;
     cli.inspect = std::move(*parsed);
+    return cli;
+  }
+  if (command == "census") {
+    if (args.size() > 1 && (args[1] == "--help" || args[1] == "-h")) return cli;
+    auto parsed = parse_census(args.subspan(1));
+    if (!parsed) return fail(std::move(parsed.error()));
+    cli.command = Command::Census;
+    cli.census = std::move(*parsed);
     return cli;
   }
   for (const std::string_view rust : kRustOnly) {
