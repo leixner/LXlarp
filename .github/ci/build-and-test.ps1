@@ -1,0 +1,56 @@
+# CI's build and tests (.github/workflows/ci.yml); runs the same on a developer's machine:
+#   .github/ci/build-and-test.ps1 -Bin <build folder> [-BuildOnly | -Unit | -Refdiff]
+# With no switch it does all three. The build runs inside vcvars64 with the newest Windows SDK added
+# (as build.ps1 does), Debug, without the Rust GPU layer.
+#
+# larp_unit is run directly, not through ctest: a test that already fails on main is listed in
+# known-failures.txt and does not fail the job; any other failure does, and so does a run that ends
+# without its summary line (a crash). A listed test that passes is reported, so the list stays honest.
+param([Parameter(Mandatory)][string]$Bin, [switch]$BuildOnly, [switch]$Unit, [switch]$Refdiff)
+$ErrorActionPreference = 'Stop'
+$all = -not ($BuildOnly -or $Unit -or $Refdiff)
+$src = (Resolve-Path "$PSScriptRoot\..\..").Path
+
+function Invoke-InVs([string]$command) {
+  $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+  $env:PATH = "$installer;$env:PATH"  # vcvars64.bat looks for vswhere.exe on the PATH
+  $vs = & "$installer\vswhere.exe" -latest -products * -property installationPath
+  $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+  $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+  $sdk = (Get-ChildItem "$kits\Include" -Directory | Where-Object { Test-Path "$($_.FullName)\ucrt" } |
+          Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
+  $inc = 'ucrt', 'um', 'shared', 'winrt', 'cppwinrt' | ForEach-Object { "$kits\Include\$sdk\$_" }
+  $lib = 'ucrt', 'um' | ForEach-Object { "$kits\Lib\$sdk\$_\x64" }
+  $cmd = "`"$vcvars`" >nul && set `"INCLUDE=!INCLUDE!;$($inc -join ';')`" && set `"LIB=!LIB!;$($lib -join ';')`" && " +
+         "set `"PATH=$kits\bin\$sdk\x64;!PATH!`" && $command"
+  cmd /v:on /c $cmd
+  if ($LASTEXITCODE -ne 0) { throw "failed ($LASTEXITCODE): $command" }
+}
+
+if ($all -or $BuildOnly) {
+  Invoke-InVs ("cmake -S `"$src`" -B `"$Bin`" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl " +
+               "-DLARP_RUST_GPU=OFF && cmake --build `"$Bin`" -- -k 0")  # -k 0: every failing file, not only the first
+}
+
+if ($all -or $Unit) {
+  $known = Get-Content "$PSScriptRoot\known-failures.txt" | ForEach-Object { ($_ -replace '#.*$', '').Trim() } |
+           Where-Object { $_ }
+  # Run in the build folder, named as .\ (cmd may not search the current folder), with its stderr merged by cmd
+  # so Windows PowerShell 5.1 does not turn it into errors.
+  Push-Location $Bin
+  try { $lines = @(cmd /c '.\larp_unit.exe 2>&1') } finally { Pop-Location }
+  $lines | Write-Output
+  $summary = $lines | Where-Object { $_ -match '^\d+ tests, \d+ failed$' } | Select-Object -Last 1
+  if (-not $summary) { throw 'larp_unit ended without its summary line (a crash?)' }
+  $failed = @($lines | ForEach-Object { if ($_ -match '^FAIL (\S+)\s*$') { $Matches[1] } })
+  $new = @($failed | Where-Object { $known -notcontains $_ })
+  $passing = @($known | Where-Object { $failed -notcontains $_ })
+  foreach ($t in $passing) { Write-Output "::notice::$t passes now: take it out of .github/ci/known-failures.txt" }
+  foreach ($t in $new) { Write-Output "::error::$t failed" }
+  Write-Output "larp_unit: $summary; known failures: $($failed.Count - $new.Count); new failures: $($new.Count)"
+  if ($new.Count -gt 0) { exit 1 }
+}
+
+if ($all -or $Refdiff) {
+  Invoke-InVs "ctest --test-dir `"$Bin`" --output-on-failure -E `"^larp_unit$`""
+}

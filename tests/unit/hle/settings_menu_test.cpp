@@ -426,7 +426,7 @@ TEST(settings_menu_cursor_moves_wraps_scrolls_and_repeats) {
   (void)m.press(menu::UP);
   (void)m.press(menu::CONFIRM);
   CHECK(text_at(g_panel->rows[kStatus], 1) ==
-        "The new look is not in LarpCity Neo yet: the classic panel is the menu.");
+        "The new look is not in LXlarp++ yet: the classic panel is the menu.");
   CHECK(!std::filesystem::exists(m.dir.path / "menu_style.ini"));
   // Down from the last row: the first, the list back at its top.
   (void)m.press(menu::DOWN);
@@ -613,7 +613,7 @@ TEST(settings_menu_pages_and_the_controls_tab) {
   CHECK(g_panel->rows[kFirstOption + 1].band == Band::Selected);
   (void)m.press(menu::CONFIRM);
   CHECK(text_at(g_panel->rows[kStatus], 1) ==
-        "Not changed here in LarpCity Neo yet: edit controls.ini and start the game again.");
+        "Not changed here in LXlarp++ yet: edit controls.ini and start the game again.");
   (void)m.press(menu::RIGHT);
   CHECK(text_at(g_panel->rows[0], 62) == "[Untested]");
   CHECK(text_at(g_panel->rows[1], 1) == "Read by the title; their effect on this host is not known.");

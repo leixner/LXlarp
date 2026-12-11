@@ -53,9 +53,9 @@ constexpr usize IMPORT_ROW = static_cast<usize>(-1) - 2;
 // The file the released build's export writes beside the settings file.
 constexpr std::string_view kExportFileName = "larp-settings-export.ini";
 
-constexpr std::string_view kNoNewLook = "The new look is not in LarpCity Neo yet: the classic panel is the menu.";
+constexpr std::string_view kNoNewLook = "The new look is not in LXlarp++ yet: the classic panel is the menu.";
 constexpr std::string_view kControlsReadOnly =
-    "Not changed here in LarpCity Neo yet: edit controls.ini and start the game again.";
+    "Not changed here in LXlarp++ yet: edit controls.ini and start the game again.";
 
 std::atomic<bool> g_menu_open{false};
 

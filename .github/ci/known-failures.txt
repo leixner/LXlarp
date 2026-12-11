@@ -1,0 +1,5 @@
+# larp_unit tests that already fail on main. CI does not fail on these, but any other failure fails it.
+# One test name a line; say why and since when. Fix them rather than adding to this list: a new entry
+# needs a maintainer's review like any other change.
+
+crash_report_names_from_the_tables  # fails on LarpCity Neo neo-t6 (40744ef) too: a trap is also named one byte past its address
