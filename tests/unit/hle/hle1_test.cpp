@@ -674,6 +674,9 @@ TEST(hle1_kernel_exports_direct) {
   CHECK(kernel::GetModuleFileNameA(image, small, 0) == 0);
   CHECK(::GetLastError() == 122);
 
+  // An `A` path is in the ANSI code page, not UTF-8 (upstream #5648).
+  CHECK(kernel::detail::wide_to_code_page(L"C:\\Larp\\caf\u00e9.exe", 1252) == "C:\\Larp\\caf\xe9.exe");
+
   runtime::forget_image(base);
   CHECK(kernel::GetModuleHandleA("game.exe") == nullptr);  // now a name outside the policy
 

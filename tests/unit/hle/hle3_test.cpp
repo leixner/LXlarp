@@ -177,6 +177,15 @@ TEST(xgame_title_features_and_relaunch_arguments) {
         (Args{L"run", L"--console", L"s", L"G:\\b.exe", L"--", L"-x", L"-y"}));
   CHECK(xgame::detail::relaunch_args(ours, L"C:\\game\\a.exe", "", "   ") ==
         (Args{L"run", L"--console", L"s", L"C:\\game\\a.exe"}));
+  // Quoted, escaped and empty title arguments survive (upstream #5632).
+  const Args old = {L"run", L"C:\\Games\\old.exe", L"--execute", L"--", L"old title argument"};
+  CHECK(xgame::detail::relaunch_args(old, L"C:\\Games\\old.exe", "C:\\Games\\new.exe",
+                                     R"(--world "saved games" --note "say \"hi\"" "")") ==
+        (Args{L"run", L"C:\\Games\\new.exe", L"--execute", L"--", L"--world", L"saved games", L"--note",
+              L"say \"hi\"", L""}));
+  // Backslashes: 2n before a quote are n, 2n+1 are n and a quote, others are kept.
+  CHECK(xgame::detail::relaunch_args({}, L"", "", R"(a\\b "c\\\\" d\\\"e)") ==
+        (Args{L"--", L"a\\\\b", L"c\\\\", L"d\\\"e"}));
 }
 
 TEST(lifecycle_window_fit_and_module) {
