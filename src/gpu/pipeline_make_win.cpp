@@ -1391,7 +1391,12 @@ const HostPipeline* ready(const std::shared_ptr<Pending>& p) {
         break;
       case detail::BudgetedWait::DefaultPath:
         if (waits_for_all()) {
-          wait_for(p, frame);
+          // Every compute and skin-bake pipeline (lasting) is waited for, and so is every pipeline while the world
+          // loads (render phases not built, or fewer than 120 gameplay frames). Once in play a pipeline that is not
+          // lasting may miss a draw once (dropped_once; every time with LARP_ASYNC_PIPELINES=1), the workers making
+          // it meanwhile, so driving does not stand for seconds (upstream #2673).
+          if (!detail::claim_async_skip(p->lasting(), world_loaded(), p->dropped_once, async_pipelines_opt_in()))
+            wait_for(p, frame);
         } else {
           wait(*p, frame);
           if (p->made.get() == nullptr && p->lasting() && p->asked.load(kRelaxed) == frame) wait_lasting(p, frame);
@@ -1418,6 +1423,45 @@ void feed_watchdog_at(usize at) {
 // so a queue that long empty has no more coming before a button is pressed.
 // Held once: the pipelines the title creates later are made beside the title.
 bool holding_input() noexcept { return g_hold.load(kRelaxed); }
+
+namespace {
+// Gameplay frames (500 draws or more) drawn in the current world, and windows of fewer in a row.
+std::atomic<u64> g_gameplay_frames{0};
+std::atomic<u64> g_non_gameplay_windows{0};
+}  // namespace
+
+void note_gameplay_frames(u64 frames) {
+  g_non_gameplay_windows.store(0, kRelaxed);
+  g_gameplay_frames.fetch_add(frames, kRelaxed);
+}
+
+void note_non_gameplay_window() {
+  if (g_non_gameplay_windows.fetch_add(1, kRelaxed) + 1 >= 3) g_gameplay_frames.store(0, kRelaxed);
+}
+
+bool world_loaded() noexcept { return g_phases_done.load(kRelaxed) && g_gameplay_frames.load(kRelaxed) >= 120; }
+
+bool async_pipelines_opt_in() {
+  static const bool on = [] {
+    const auto v = env("LARP_ASYNC_PIPELINES");
+    if (!v) return false;
+    std::string t(*v);
+    while (!t.empty() && (t.front() == ' ' || (t.front() >= '\t' && t.front() <= '\r'))) t.erase(t.begin());
+    while (!t.empty() && (t.back() == ' ' || (t.back() >= '\t' && t.back() <= '\r'))) t.pop_back();
+    for (char& c : t)
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return t == "1" || t == "true" || t == "yes" || t == "on";
+  }();
+  return on;
+}
+
+namespace detail {
+void set_world_for_tests(u64 gameplay_frames, u64 non_gameplay_windows, std::optional<bool> phases_done) noexcept {
+  g_gameplay_frames.store(gameplay_frames, kRelaxed);
+  g_non_gameplay_windows.store(non_gameplay_windows, kRelaxed);
+  if (phases_done) g_phases_done.store(*phases_done, kRelaxed);
+}
+}  // namespace detail
 
 // Called on the title's thread where the title itself waits for all its
 // pipeline jobs, at the end of the routine that builds its render phases:
@@ -1677,6 +1721,8 @@ std::array<u64, 4> host_counts() noexcept {
 
 void feed_watchdog_at(usize at) { make::feed_watchdog_at(at); }
 bool holding_input() noexcept { return make::holding_input(); }
+void note_gameplay_frames(u64 frames) { make::note_gameplay_frames(frames); }
+void note_non_gameplay_window() { make::note_non_gameplay_window(); }
 void wait_until_all_made() { make::wait_until_all_made(); }
 void render_phases_hooked() { make::render_phases_hooked(); }
 void configure_graphics_pipeline_residency(bool keep) { make::configure_graphics_pipeline_residency(keep); }
