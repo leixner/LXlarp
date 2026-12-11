@@ -444,6 +444,7 @@ TEST(release_controls_into_the_pad) {
   CHECK(!named("walk") && !named("right_stick_drag") && !named("left_stick_drag") && !named("focus"));
   CHECK(c.vehicle_auto_center == controls::AutoCenterMode::Off);
   CHECK(c.mode == Mode::Auto && !c.lmb_melee && c.ads_sensitivity == 1.0f && !c.flight_mouse);
+  CHECK(!c.wheel_radial_panels);
   CHECK(c.walk_scale == controls::DEFAULT_WALK_SCALE && c.drag_range == controls::DEFAULT_DRAG_RANGE);
 
   const controls::Keys& b = c.keys;
@@ -500,11 +501,13 @@ TEST(release_controls_into_the_pad) {
   more.ads_sens = "5";
   more.walk_scale = "0.01";
   more.flight_mouse = " on ";
+  more.wheel_radial_panels = " 1 ";
   more.stick_drag_range = "10";
   more.vehicle_auto_center = "off";
   more.controls = "pad";
   const controls::Controls m = controls::resolve({}, more);
   CHECK(m.lmb_melee && m.ads_sensitivity == 2.0f && m.walk_scale == 0.1f && m.flight_mouse);
+  CHECK(m.wheel_radial_panels);
   CHECK(m.drag_range == 50.0f && m.vehicle_auto_center == controls::AutoCenterMode::Off);
   CHECK(m.mode == Mode::Pad && !m.enabled);
   controls::Entries f;
@@ -513,8 +516,17 @@ TEST(release_controls_into_the_pad) {
   f["stick_drag_range"] = "800";
   f["vehicle_auto_center"] = "auto";
   f["lmb_melee"] = "0";
+  f["wheel_radial_panels"] = "0";
   const controls::Controls fm = controls::resolve(f, more);
   CHECK(fm.ads_sensitivity == 0.5f && fm.walk_scale == 0.6f && fm.drag_range == 800.0f && !fm.lmb_melee);
+  CHECK(!fm.wheel_radial_panels);
+  // The file's "1" turns it on with the environment unset (and the file wins over it either way).
+  controls::Entries on_file;
+  on_file["wheel_radial_panels"] = "1";
+  CHECK(controls::resolve(on_file, {}).wheel_radial_panels);
+  controls::Env off_env;
+  off_env.wheel_radial_panels = "0";
+  CHECK(controls::resolve(on_file, off_env).wheel_radial_panels);
   CHECK(fm.vehicle_auto_center == controls::AutoCenterMode::Auto);
   CHECK(controls::parse_auto_center(" PC ") == controls::AutoCenterMode::Auto &&
         controls::parse_auto_center("no") == controls::AutoCenterMode::Off &&

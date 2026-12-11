@@ -546,3 +546,14 @@ TEST(gpu_texheap_small_cards_get_smaller_heaps) {
   CHECK(th::block_for(10 * kGib) == th::kBlock);
   CHECK(th::block_for(24 * kGib) == th::kBlock);
 }
+
+// Upstream #5653: LARP_ALIAS_SHARE takes the switch words, any case, blanks around them ignored.
+TEST(gpu_cardmem_alias_share_override_accepts_switch_words_and_whitespace) {
+  for (const char* on : {"1", "true", "TRUE", "on", " yes ", " 1 "})
+    CHECK(cm::detail::parse_alias_share(std::string_view(on)) == std::optional<bool>(true));
+  for (const char* off : {"0", "false", "FALSE", "off", " no ", " 0 "})
+    CHECK(cm::detail::parse_alias_share(std::string_view(off)) == std::optional<bool>(false));
+  CHECK(!cm::detail::parse_alias_share(std::nullopt).has_value());
+  for (const char* automatic : {"", "   ", "auto", "maybe"})
+    CHECK(!cm::detail::parse_alias_share(std::string_view(automatic)).has_value());
+}

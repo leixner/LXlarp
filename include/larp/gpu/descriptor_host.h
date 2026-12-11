@@ -148,15 +148,22 @@ enum class FormatCount : u8 { OtherFamily, Views, LeftShape, LeftNotCastable };
 // out: the unlock of the lock its maker holds, at every view made. So a
 // dword is stored only when its slot's shift changes, and the table is never
 // read back.
+//
+// The table keeps its buffer (`owner`): stage's region holds a Shifts for
+// the run, past the host heap that made the buffer, and writes through
+// `card` (upstream larp #5488).
 class Shifts {
  public:
-  // Over the table mapped at `card`: kSlotStridesCount dwords of zero.
-  explicit Shifts(u32* card);
+  // Over the table mapped at `card`, kept alive by `owner`: kSlotStridesCount
+  // dwords of zero.
+  Shifts(u32* card, std::shared_ptr<void> owner);
   Shifts(const Shifts&) = delete;
   Shifts& operator=(const Shifts&) = delete;
 
  private:
   friend void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept;
+  // Declared first, so it goes last: the mapping outlives every use of card_.
+  std::shared_ptr<void> owner_;
   u32* card_;
   // The shift each dword holds (0, 4, 8 or 12).
   std::unique_ptr<std::atomic<u8>[]> held_;
@@ -272,6 +279,25 @@ struct RawWindow {
 // How many of `count` elements of `element` bytes from `first` on lie in
 // `width` bytes; a view with no element inside keeps its count.
 [[nodiscard]] u32 elements_inside(u64 first, u32 count, u64 element, u64 width) noexcept;
+// Bytes a typed buffer view reaches past the last element the title gave it,
+// within its host copy (elements_inside still bounds it there; owned copies
+// are whole 64 KiB). The console does not stop a typed access at the view's
+// last element: CS_GenerateRayCoords (022eb4531da1421b) appends 80 x 46
+// ray-tile blocks to a two-class list of 80 x 45 entries a class, and the
+// classified reconstructions (d9978c76c746d809, 982f3cccd5c04294) read them
+// back by group. When every block is one class (open sky), 80 entries land
+// past the view; dropped on the host, their blocks kept the fog and clouds of
+// two frames before: squares in the sky while the camera turns (upstream larp
+// #5522).
+inline constexpr u64 kViewSlack = 4096;
+// `count` elements of `element` bytes, and kViewSlack bytes more (an empty
+// view stays empty).
+[[nodiscard]] constexpr u32 with_slack(u32 count, u64 element) noexcept {
+  if (element == 0 || count == 0) return count;
+  const u64 more = kViewSlack / element;
+  const u64 total = u64{count} + more;
+  return total > 0xFFFF'FFFFull ? 0xFFFF'FFFFu : static_cast<u32>(total);
+}
 // The bytes of the host's constant buffer view for a title's of `size`:
 // whole 256s, and at most the 64 KiB a shader can index.
 [[nodiscard]] u32 constant_bytes(u32 size) noexcept;
