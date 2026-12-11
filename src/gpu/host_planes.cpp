@@ -294,18 +294,9 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
   if (twin.through == nullptr) {
     if (whole) {
       c.copy_resource(list, to, from);
-    } else if (sub[1] == 0) {
-      c.copy_region(list, subresource(to, sub[0]), subresource(from, sub[0]));
     } else {
-      // u32 sums wrap as the Rust's do in a release build.
-      const u32 slice_end = std::min<u32>(sub[2] + sub[3], slices);
-      const u32 mip_end = std::min<u32>(sub[0] + sub[1], mips);
-      for (u32 slice = sub[2]; slice < slice_end; ++slice) {
-        for (u32 mip = sub[0]; mip < mip_end; ++mip) {
-          const u32 index = mip + slice * mips;
-          c.copy_region(list, subresource(to, index), subresource(from, index));
-        }
-      }
+      for (const u32 index : detail::twin_copy_indices(sub, mips, slices))
+        c.copy_region(list, subresource(to, index), subresource(from, index));
     }
     return;
   }
@@ -336,6 +327,27 @@ void reset_plane_pass() {
   const std::lock_guard lock(g_pass_mu);
   g_pass = nullptr;
   g_pass_done = false;
+}
+
+std::vector<u32> twin_copy_indices(const std::array<u32, 6>& sub, u32 mips, u32 slices) {
+  std::vector<u32> out;
+  const u64 count = u64{mips} * slices;
+  if (count > 0xFFFF'FFFFu) return out;
+  constexpr u32 kAll = 0xFFFF'FFFFu;
+  if (sub[1] == 0) {
+    if (sub[0] == kAll) {
+      for (u32 i = 0; i < count; ++i) out.push_back(i);
+    } else if (sub[0] < count) {
+      out.push_back(sub[0]);
+    }
+    return out;
+  }
+  const auto saturating = [](u32 a, u32 b) { return a > kAll - b ? kAll : a + b; };
+  const u32 mip_end = std::min(saturating(sub[0], sub[1]), mips);
+  const u32 slice_end = std::min(saturating(sub[2], sub[3]), slices);
+  for (u32 slice = sub[2]; slice < slice_end; ++slice)
+    for (u32 mip = sub[0]; mip < mip_end; ++mip) out.push_back(mip + slice * mips);
+  return out;
 }
 
 // String::from_utf8_lossy: each maximal prefix of a sequence that cannot complete is one U+FFFD.

@@ -151,6 +151,11 @@ namespace detail {
 void reset_plane_pass();
 // String::from_utf8_lossy.
 [[nodiscard]] std::string utf8_lossy(std::string_view bytes);
+// The subresources of a depth plane of `mips` by `slices` that a twin copy of `sub` (a barrier's range, as the title
+// gave it) names: an index, every one for u32 max, or each mip and slice of a range. A range's count may be u32 max
+// (all that remain), so its end is clamped to the shape, not added past it; an index or range outside the shape
+// names none (upstream larp #5576).
+[[nodiscard]] std::vector<u32> twin_copy_indices(const std::array<u32, 6>& sub, u32 mips, u32 slices);
 }  // namespace detail
 
 }  // namespace larp::gpu::host
