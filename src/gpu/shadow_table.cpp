@@ -110,7 +110,12 @@ void insert(usize resource, u64 start, u64 len, Registered cls) {
     entry.upload = take && cls.data;
     if (uploaded) entry.object = std::move(cls.object);
     const auto [slot, fresh] = map.try_emplace(Key{start, resource});
-    if (!fresh) told = std::max(told, slot->second.end);
+    if (!fresh) {
+      told = std::max(told, slot->second.end);
+      // The copy of the entry replaced is retired with the others, after the
+      // lock (upstream larp #5470): never dropped under it.
+      if (slot->second.shadow != nullptr) stale.push_back(std::move(slot->second.shadow));
+    }
     slot->second = std::move(entry);
     // The buffer answers for its range from now on (and the one it replaced
     // no more for its own). Told under the lock, as every other change is:
@@ -260,14 +265,21 @@ bool let_go_taken(u64 start) {
 }
 
 void unregister(usize resource, u64 start) {
-  const detail::Writing table = detail::buffers_mut();
-  // Another buffer or a window answers for its range from now on (told
-  // under the lock).
-  const auto found = table.map.find(Key{start, resource});
-  if (found == table.map.end()) return;
-  const u64 end = found->second.end;
-  table.map.erase(found);
-  descriptor::stage::changed(start, end);
+  ShadowRef gone;
+  {
+    const detail::Writing table = detail::buffers_mut();
+    // Another buffer or a window answers for its range from now on (told
+    // under the lock).
+    const auto found = table.map.find(Key{start, resource});
+    if (found == table.map.end()) return;
+    const u64 end = found->second.end;
+    gone = std::move(found->second.shadow);
+    table.map.erase(found);
+    descriptor::stage::changed(start, end);
+  }
+  // Its copy is retired (lists that still hold it keep it alive), after the
+  // lock as every other retirement is (upstream larp #5470).
+  if (gone != nullptr) retire(hooks(), std::move(gone));
 }
 
 u64 view_extent(u64 base, u64 width, u64 read_end) {
