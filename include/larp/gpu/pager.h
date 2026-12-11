@@ -152,6 +152,35 @@ inline constexpr u8 kBudgetTitles = 0, kBudgetAsked = 1, kBudgetAuto = 2;
 // Where the budget came from, in words, for the refusal line.
 [[nodiscard]] std::string_view budget_from(u8 from) noexcept;
 
+// ---- A small reserve past a lowered budget (upstream #4097, behind LARP_NEO_STREAM_SMALL_RESERVE=1, off) ----
+
+// The largest hand-out the reserve is for: 64 KiB small pages, UI and map tiles, the phone gallery's 213 KiB
+// thumbnails; large world textures and geometry stay strictly under the lowered budget.
+inline constexpr u64 kSmallReserveMaxAlloc = u64{256} << 10;
+// The headroom above a lowered budget kept for those, never past the title's own budget.
+inline constexpr u64 kSmallReserveBytes = u64{128} << 20;
+
+// The ceiling the reserve may reach (the title's own budget, `own`): only for a budget asked for at launch
+// (--stream-budget) with the process's card budget known; an automatic budget or an unknown card budget has none.
+[[nodiscard]] constexpr u64 small_reserve_native_ceiling(u8 from, u64 own, u64 process_budget) noexcept {
+  return from == kBudgetAsked && process_budget > 0 ? own : 0;
+}
+// The budget a hand-out of `bytes` goes by: a small one's may reach kSmallReserveBytes past a lowered `budget`
+// (never past `native`, 0: no reserve), a large one's is `budget`.
+[[nodiscard]] constexpr u64 budget_limit_for(u64 bytes, u64 budget, u64 native) noexcept {
+  if (bytes <= kSmallReserveMaxAlloc && native > budget) {
+    const u64 raised = budget + kSmallReserveBytes < budget ? ~u64{0} : budget + kSmallReserveBytes;
+    return raised < native ? raised : native;
+  }
+  return budget;
+}
+// Whether a hand-out of `alloc_bytes` charging `charge_bytes` fits over `used`.
+[[nodiscard]] constexpr bool allows_handout(u64 used, u64 alloc_bytes, u64 charge_bytes, u64 budget,
+                                            u64 native) noexcept {
+  const u64 after = used + charge_bytes < used ? ~u64{0} : used + charge_bytes;
+  return after <= budget_limit_for(alloc_bytes, budget, native);
+}
+
 // The longest run of free slots in a small page's bitmap: its start and
 // length.
 [[nodiscard]] constexpr std::pair<u32, u32> longest_free(u16 used) noexcept {
@@ -282,6 +311,65 @@ inline constexpr usize kBlocksCpu = 0, kBlocksGpu = 1, kSlotsCpu = 2, kSlotsGpu 
 [[nodiscard]] u64 committed_bytes() noexcept;
 // As before install and open (tests).
 void reset();
+// LARP_NEO_STREAM_SMALL_RESERVE as tests want it (none: the switch).
+void set_small_reserve_for_tests(std::optional<bool> on) noexcept;
+// The ceiling the small reserve goes by now (0: none).
+[[nodiscard]] u64 small_reserve_ceiling() noexcept;
+
+// ---- A refused streaming thread parks (upstream #3746, behind LARP_NEO_PAGER_PARK=1, off by default) ----
+
+// The longest run of slots an already-charged small page can give: a 16-slot request (61441 bytes) always needs a
+// fresh 64 KiB page, and so waits on the budget rather than on slots.
+inline constexpr u32 kMaxReusableSlots = 15;
+// Refusals of one kind in a row on one thread, with no matching free, before the thread parks: short bursts (a title
+// probing sizes) return at once.
+inline constexpr u32 kRefusalSpinThreshold = 16;
+// The longest one park lasts, when no matching free comes sooner.
+inline constexpr std::chrono::milliseconds kRefusalBackoff{1};
+
+// The longest run of free slots a free left in the small pages it touched, of the CPU's and of the GPU's.
+struct FreedSlots {
+  u32 cpu_run = 0;
+  u32 gpu_run = 0;
+  [[nodiscard]] static constexpr FreedSlots single(bool gpu, u32 run) noexcept {
+    return gpu ? FreedSlots{0, run} : FreedSlots{run, 0};
+  }
+  constexpr void merge(FreedSlots other) noexcept {
+    cpu_run = cpu_run > other.cpu_run ? cpu_run : other.cpu_run;
+    gpu_run = gpu_run > other.gpu_run ? gpu_run : other.gpu_run;
+  }
+};
+
+// What a refused request waits for: budget (a whole block, or a fresh small page), or a run of `slots` free slots
+// (1 to 15) in a CPU or GPU small page.
+struct RefusalKind {
+  enum class Of : u8 { Budget, CpuSlots, GpuSlots };
+  Of of = Of::Budget;
+  u32 slots = 0;
+  [[nodiscard]] static constexpr RefusalKind for_failed_chunk(u64 size, bool gpu) noexcept {
+    if (size >= kBig) return {};
+    const u32 n = slots_for(size);
+    if (n > kMaxReusableSlots) return {};
+    return {gpu ? Of::GpuSlots : Of::CpuSlots, n};
+  }
+  friend constexpr bool operator==(const RefusalKind&, const RefusalKind&) = default;
+};
+
+// The generation of the free signal `kind` waits on.
+[[nodiscard]] u64 free_epoch(RefusalKind kind) noexcept;
+// What a free gives: budget (every signal: a new small page can be made too), else the slot runs it left.
+void notify_freed(bool freed_budget, FreedSlots slots);
+// A hand-out succeeded: this thread's refusal streaks start again.
+void reset_refusal_spin() noexcept;
+// A refusal of `kind` on this thread: past kRefusalSpinThreshold of them in a row with no matching free since, the
+// thread waits up to `backoff` for one (`on_enter_wait` runs as it is about to wait, under the signal's lock).
+void backoff_refusal(RefusalKind kind, std::chrono::nanoseconds backoff, void (*on_enter_wait)(void*) = nullptr,
+                     void* context = nullptr);
+// Threads waiting on `kind`'s signal now (read under the signal's lock: a thread that ran its `on_enter_wait` is
+// counted until it has stopped waiting).
+[[nodiscard]] usize free_waiters(RefusalKind kind);
+// LARP_NEO_PAGER_PARK as tests want it (none: the switch).
+void set_park_for_tests(std::optional<bool> park) noexcept;
 
 }  // namespace detail
 

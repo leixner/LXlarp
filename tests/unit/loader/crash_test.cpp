@@ -137,6 +137,15 @@ TEST(hooks_watchdog_heartbeat) {
   CHECK(!hooks::watchdog_heartbeat(0, zero).has_value());
 }
 
+// Upstream #5676: a failed instruction cache flush fails the seal.
+TEST(thunks_seal_reports_instruction_cache_flush_failure) {
+  const auto failed = thunks::detail::check_instruction_cache_flush(0, 5);
+  CHECK(!failed.has_value());
+  CHECK((!failed.has_value() && failed.error().code == thunks::Errc::Flush && failed.error().os == 5));
+  CHECK(thunks::detail::check_instruction_cache_flush(1, 0).has_value());
+  CHECK(thunks::errc_text(thunks::Errc::Flush) == "FlushInstructionCache for import stubs failed");
+}
+
 TEST(thunks_emit_bytes) {
   static thunks::ImportSite site{"xgameruntime.dll", "Nope", thunks::UnimplementedPolicy::ReturnZero};
   static thunks::ImportSite other{"kernelx.dll", "#7", thunks::UnimplementedPolicy::Trap};

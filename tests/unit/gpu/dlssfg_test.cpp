@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
@@ -157,4 +158,138 @@ TEST(dlssfg_a_generator_not_prepared_says_why_its_runtime_is_not_there) {
   CK(fg::offered_by(fg::Generator::Dlss).error() == fg::kNoUpscaler);
   CK(fg::offered_by(fg::Generator::Mvfg).error() == fg::kNoUpscaler);
   larp::gpu::dlss::detail::reset_for_tests();
+}
+
+// ---- Streamline's camera (upstream #3838, dlssfg.rs streamline_camera_tests) ----
+
+namespace {
+
+constexpr f32 kNear = 0.2f;
+constexpr f32 kFar = 900.0f;
+constexpr f32 kFovDegrees = 60.0f;
+
+f32 radians(f32 degrees) { return degrees * static_cast<f32>(std::numbers::pi / 180.0); }
+
+// A camera at `at`, turned by `yaw` radians about its up axis; the dispatch's depth inverted (its planes swapped).
+fg::View cam_view(std::array<f32, 3> at, f32 yaw) {
+  const f32 s = std::sin(yaw);
+  const f32 c = std::cos(yaw);
+  fg::Camera camera;
+  camera.matrix = {{{c, 0.0f, -s, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {s, 0.0f, c, 0.0f}, {at[0], at[1], at[2], 1.0f}}};
+  camera.near_plane = kNear;
+  camera.far_plane = kFar;
+  camera.fov_degrees = kFovDegrees;
+  camera.aspect = 16.0f / 9.0f;
+  const auto v = fg::View::of(camera, fg::ViewInputs{{kFar, kNear}, radians(kFovDegrees), true});
+  return *v;
+}
+
+fg::StreamlineProjection sl_projection() {
+  return *fg::StreamlineProjection::make({kFar, kNear}, radians(kFovDegrees), {1280, 720}, true);
+}
+
+using P3 = std::array<f64, 3>;
+
+// A point of the world in a view's clip space, divided.
+P3 seen(const fg::View& view, P3 point) {
+  const auto through = [](const fg::M4& m, std::array<f64, 4> v) {
+    std::array<f64, 4> out{};
+    for (usize j = 0; j < 4; ++j)
+      for (usize k = 0; k < 4; ++k) out[j] += v[k] * m[k][j];
+    return out;
+  };
+  const auto clip = through(view.to_clip, through(view.from_world, {point[0], point[1], point[2], 1.0}));
+  return {clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]};
+}
+
+P3 through_f(const fg::F4& m, P3 v) {
+  const std::array<f64, 4> p = {v[0], v[1], v[2], 1.0};
+  std::array<f64, 4> out{};
+  for (usize j = 0; j < 4; ++j)
+    for (usize k = 0; k < 4; ++k) out[j] += p[k] * static_cast<f64>(m[k][j]);
+  return {out[0] / out[3], out[1] / out[3], out[2] / out[3]};
+}
+
+}  // namespace
+
+TEST(dlssfg_a_moving_camera_gives_streamline_the_transform_between_its_two_frames) {
+  const fg::View earlier = cam_view({10.0f, 2.0f, 5.0f}, 0.10f);
+  const fg::View now = cam_view({10.6f, 2.0f, 4.1f}, 0.14f);
+  const auto [camera, anew] = fg::streamline_camera(std::optional<std::optional<fg::View>>(earlier), now);
+  CHECK(!anew);
+  CHECK(camera.has_value());
+  const auto constants = fg::StreamlineCameraConstants::of(camera ? &*camera : nullptr, sl_projection());
+  CHECK(constants.clip_to_prev_clip != fg::kIdentity);
+  const P3 point = {12.0, 3.0, -20.0};
+  const P3 was = seen(earlier, point);
+  const P3 is = seen(now, point);
+  CHECK(std::abs(is[0]) < 1.0 && std::abs(is[1]) < 1.0 && is[2] >= 0.0 && is[2] < 1.0);
+  CHECK(std::abs(was[0] - is[0]) > 0.01);
+  const P3 back = through_f(constants.clip_to_prev_clip, is);
+  const P3 forth = through_f(constants.prev_clip_to_clip, was);
+  for (usize i = 0; i < 3; ++i) {
+    CHECK(std::abs(back[i] - was[i]) < 1e-3);
+    CHECK(std::abs(forth[i] - is[i]) < 1e-3);
+  }
+  // The camera in the world, looking down its negative third axis.
+  const auto [right, up, forward, at] = constants.axes;
+  CHECK((at == std::array<f32, 3>{10.6f, 2.0f, 4.1f}));
+  CHECK((up == std::array<f32, 3>{0.0f, 1.0f, 0.0f}));
+  CHECK(std::abs(right[0] - std::cos(0.14f)) < 1e-6f && std::abs(forward[2] + std::cos(0.14f)) < 1e-6f);
+  CHECK(constants.to_clip[2][3] == -1.0f);
+  CHECK(constants.near_plane == kNear && constants.far_plane == kFar);
+}
+
+TEST(dlssfg_a_camera_at_rest_gives_streamline_identities) {
+  const fg::View now = cam_view({1.0f, 2.0f, 3.0f}, 0.5f);
+  const auto [camera, anew] = fg::streamline_camera(std::optional<std::optional<fg::View>>(now), now);
+  CHECK(!anew);
+  const auto constants = fg::StreamlineCameraConstants::of(camera ? &*camera : nullptr, sl_projection());
+  for (usize i = 0; i < 4; ++i)
+    for (usize j = 0; j < 4; ++j) CHECK(std::abs(constants.clip_to_prev_clip[i][j] - fg::kIdentity[i][j]) < 1e-4f);
+}
+
+TEST(dlssfg_streamline_history_starts_anew_when_the_camera_comes_or_goes) {
+  const fg::View now = cam_view({0.0f, 0.0f, 0.0f}, 0.0f);
+  using Previous = std::optional<std::optional<fg::View>>;
+  // The first frame after none: no earlier camera, identities, anew.
+  {
+    const auto [camera, anew] = fg::streamline_camera(std::nullopt, now);
+    CHECK(anew && camera.has_value() && !camera->earlier.has_value());
+    const auto constants = fg::StreamlineCameraConstants::of(camera ? &*camera : nullptr, sl_projection());
+    CHECK(constants.clip_to_prev_clip == fg::kIdentity);
+    CHECK(constants.prev_clip_to_clip == fg::kIdentity);
+  }
+  // The camera comes, and goes.
+  {
+    const auto [camera, anew] = fg::streamline_camera(Previous(std::optional<fg::View>()), now);
+    CHECK(anew && camera.has_value() && !camera->earlier.has_value());
+  }
+  {
+    const auto [camera, anew] = fg::streamline_camera(Previous(now), std::nullopt);
+    CHECK(anew && !camera.has_value());
+  }
+  // No camera on either frame: as before, nothing anew.
+  {
+    const auto [camera, anew] = fg::streamline_camera(Previous(std::optional<fg::View>()), std::nullopt);
+    CHECK(!anew && !camera.has_value());
+  }
+}
+
+TEST(dlssfg_streamline_without_a_camera_gets_the_dispatch_projection_and_identities) {
+  const fg::StreamlineProjection projection = sl_projection();
+  const auto constants = fg::StreamlineCameraConstants::of(nullptr, projection);
+  CHECK(constants.clip_to_prev_clip == fg::kIdentity);
+  CHECK(constants.prev_clip_to_clip == fg::kIdentity);
+  CHECK(constants.to_clip == projection.to_clip);
+  CHECK(constants.from_clip == projection.from_clip);
+  CHECK((constants.axes == std::array<std::array<f32, 3>, 4>{
+                               {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}}}));
+}
+
+TEST(dlssfg_streamline_no_camera_reads_switch_words) {
+  CHECK(!fg::no_camera_said(std::nullopt));
+  for (const char* off : {"", "0", " off ", "False", "no"}) CHECK(!fg::no_camera_said(off));
+  for (const char* on : {"1", "ON", " true", "yes"}) CHECK(fg::no_camera_said(on));
+  CHECK(fg::no_camera_said("maybe"));
 }

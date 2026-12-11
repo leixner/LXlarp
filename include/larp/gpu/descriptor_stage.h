@@ -22,6 +22,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -448,6 +449,16 @@ inline constexpr u32 kBytes = 0xFFFF'FD00;
 [[nodiscard]] bool within(std::span<const std::pair<u64, u64>> runs, u64 start, u64 end) noexcept;
 // The addresses whose changes `view` is made again for.
 [[nodiscard]] std::optional<std::pair<u64, u64>> range(const View& view);
+
+// The pages one call of `sweep` looks at in one table (upstream #3986): a quarter of the
+// allocated ones (rounded up), from `cursor` on, wrapping around the table; and where the next
+// call starts (the page after the last looked at). No allocated page: none, and the cursor
+// stays.
+struct SweepWindow {
+  std::vector<usize> pages;
+  usize next = 0;
+};
+[[nodiscard]] SweepWindow sweep_window(std::span<const bool> allocated, usize cursor);
 
 // The entry of the placed table for the record words `key` of a view of what
 // lies at `place`, given now if the record has none: its number and

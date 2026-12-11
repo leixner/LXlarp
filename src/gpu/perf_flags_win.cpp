@@ -75,7 +75,56 @@ bool opt_skip_untouched_lists() {
   return answer(Flag::OptSkipUntouchedLists, on);
 }
 
+namespace {
+// 0 to 2, the mode read; 255 not read yet.
+std::atomic<u8> g_record_priority{255};
+// 0 nothing forced, else the mode + 1.
+std::atomic<u8> g_record_priority_forced{0};
+}  // namespace
+
+u8 record_priority_mode(std::optional<std::string_view> value) noexcept {
+  if (!value) return 0;
+  std::string_view v = *value;
+  while (!v.empty() && blank(v.front())) v.remove_prefix(1);
+  while (!v.empty() && blank(v.back())) v.remove_suffix(1);
+  const auto is = [&](std::string_view word) {
+    if (v.size() != word.size()) return false;
+    for (usize i = 0; i < v.size(); ++i) {
+      const char c = v[i] >= 'A' && v[i] <= 'Z' ? static_cast<char>(v[i] - 'A' + 'a') : v[i];
+      if (c != word[i]) return false;
+    }
+    return true;
+  };
+  if (v == "1" || is("on")) return 1;
+  if (is("ab")) return 2;
+  return 0;
+}
+
+u8 opt_record_priority() {
+  if (const u8 forced = g_record_priority_forced.load(std::memory_order_relaxed); forced != 0) return forced - 1;
+  static const u8 mode = [] {
+    char value[64];
+    const DWORD n = GetEnvironmentVariableA("LARP_OPT_RECORD_PRIORITY", value, sizeof value);
+    const u8 m = n == 0 || n >= sizeof value ? u8{0} : record_priority_mode(std::string_view(value, n));
+    log_text(Level::Info, "larp_gpu::perf_flags",
+             "perf: title recording threads at HIGHEST priority (LARP_OPT_RECORD_PRIORITY) mode=" + std::to_string(m));
+    g_record_priority.store(m, std::memory_order_relaxed);
+    return m;
+  }();
+  return mode;
+}
+
+u8 record_priority_if_read() noexcept {
+  if (const u8 forced = g_record_priority_forced.load(std::memory_order_relaxed); forced != 0) return forced - 1;
+  const u8 m = g_record_priority.load(std::memory_order_relaxed);
+  return m == 255 ? 0 : m;
+}
+
 namespace detail {
+void force_record_priority(std::optional<u8> mode) noexcept {
+  g_record_priority_forced.store(mode ? static_cast<u8>(*mode + 1) : u8{0}, std::memory_order_relaxed);
+}
+
 void force(Flag flag, std::optional<bool> on) noexcept {
   g_forced[static_cast<usize>(flag)].store(on ? (*on ? u8{2} : u8{1}) : u8{0}, std::memory_order_relaxed);
 }

@@ -275,7 +275,7 @@ int run_window(const Path& root, HINSTANCE instance, int show) {
   cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   cls.lpszClassName = kClass;
   if (RegisterClassExW(&cls) == 0) return 3;
-  const HWND hwnd = CreateWindowExW(0, kClass, L"LarpCity Neo", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+  const HWND hwnd = CreateWindowExW(0, kClass, L"LXlarp++", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                     1040, 720, nullptr, nullptr, instance, nullptr);
   if (hwnd == nullptr) return 3;
   w.hwnd = hwnd;

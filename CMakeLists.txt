@@ -45,7 +45,11 @@ if(MSVC)
   # No path of the build machine in what is built: `__FILE__`, `std::source_location` and `assert` name a file
   # from the tree's root (`src\core\log.cpp`), and the program names its .pdb by file name alone, not by the
   # folder it was linked in. (cmake/RustGpu.cmake does the same for the Rust layer.)
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
+  # Optional because sccache treats MSVC's `/d1trimfile:` as a second input file; CI disables it for Debug test builds.
+  option(LARP_TRIM_FILE "Pass /d1trimfile to MSVC so __FILE__ is relative to the source root" ON)
+  if(LARP_TRIM_FILE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
+  endif()
   add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/PDBALTPATH:%_PDB%>")
 else()
   add_compile_options(-Wall -Wextra -Werror -fno-rtti)
@@ -138,7 +142,8 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/loader/vehicle_notch_win.cpp>)
 target_link_libraries(larp_loader PUBLIC larp_pe PRIVATE Zydis $<$<PLATFORM_ID:Windows>:ntdll>)
 
 # larp-gpu: the graphics layer (pure parts so far).
@@ -249,6 +254,7 @@ target_sources(larp_gpu PRIVATE src/gpu/host_batch.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_touch.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_flights.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_plan.cpp)
+target_sources(larp_gpu PRIVATE src/gpu/host_sendprep.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_backs.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_backs_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_settle.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_cardwork.cpp src/gpu/host_cardwork_hlsl.cpp
@@ -561,6 +567,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/vehicle_notch_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
     tests/unit/hle/hle2_test.cpp
@@ -587,9 +594,12 @@ if(LARP_TESTS)
     tests/unit/gpu/fence_test.cpp
     tests/unit/gpu/heaps_test.cpp
     tests/unit/gpu/residency_test.cpp
+    tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
     tests/unit/gpu/list_test.cpp
+    tests/unit/gpu/pipeline_manifest_neo_test.cpp
     tests/unit/gpu/pipeline_test.cpp
+    tests/unit/gpu/pipeline_async_test.cpp
     tests/unit/gpu/query_test.cpp
     tests/unit/gpu/resource_test.cpp
     tests/unit/gpu/formats_test.cpp
@@ -604,6 +614,7 @@ if(LARP_TESTS)
     tests/unit/shader/structure_test.cpp
     tests/unit/shader/resource_test.cpp
     tests/unit/shader/emit_test.cpp
+    tests/unit/shader/emit_rcp_test.cpp
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
     tests/unit/formats/xma_test.cpp
@@ -645,6 +656,7 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_touch_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_flights_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_plan_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/host_sendprep_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_backs_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_settle_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_late_test.cpp)
