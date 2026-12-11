@@ -15,6 +15,7 @@
 #include "larp/core/log.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/runtime.h"
+#include "larp/hle/sound_class.h"
 
 #if defined(_MSC_VER)
 #define LARP_HLE_NOINLINE __declspec(noinline)
@@ -36,6 +37,7 @@ void sleep_from(u32 ms, uptr caller) {
   // as one.
   uptr place = 0;
   if (const std::optional<uptr> base = runtime::main_image(); base && caller >= *base) place = caller - *base;
+  if (sound_class::paces_sound(ms)) sound_class::pacer();
   title_sleep(place, ms, &host_sleep);
 }
 
