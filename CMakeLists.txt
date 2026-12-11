@@ -68,6 +68,7 @@ larp_library(larp_core
   src/core/log.cpp
   src/core/perf_log.cpp
   src/core/config.cpp
+  src/core/i18n.cpp
   $<IF:$<PLATFORM_ID:Windows>,src/core/platform_win.cpp,src/core/platform_posix.cpp>)
 
 # The BCPack table file becomes a C array (larp_bcpack_tables).
@@ -554,6 +555,7 @@ if(LARP_TESTS)
     tests/unit/core/platform_test.cpp
     tests/unit/core/log_test.cpp
     tests/unit/core/config_test.cpp
+    tests/unit/core/i18n_test.cpp
     tests/unit/core/flat_map_test.cpp
     tests/unit/core/hier_bitset_test.cpp
     tests/unit/core/interval_map_test.cpp
@@ -755,6 +757,11 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_presenting_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_switch_test.cpp)
   add_test(NAME larp_unit COMMAND larp_unit)
+  # tools/i18n-locales.py's literals and catalog checks, and that src/core/locales.inc is current.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME i18n_locales_generator COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/i18n-locales-test.py)
+  endif()
 
   add_executable(pe_inspect tools/pe_inspect.cpp)
   target_link_libraries(pe_inspect PRIVATE larp_pe)
