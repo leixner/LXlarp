@@ -152,6 +152,35 @@ inline constexpr u8 kBudgetTitles = 0, kBudgetAsked = 1, kBudgetAuto = 2;
 // Where the budget came from, in words, for the refusal line.
 [[nodiscard]] std::string_view budget_from(u8 from) noexcept;
 
+// ---- A small reserve past a lowered budget (upstream #4097, behind LARP_NEO_STREAM_SMALL_RESERVE=1, off) ----
+
+// The largest hand-out the reserve is for: 64 KiB small pages, UI and map tiles, the phone gallery's 213 KiB
+// thumbnails; large world textures and geometry stay strictly under the lowered budget.
+inline constexpr u64 kSmallReserveMaxAlloc = u64{256} << 10;
+// The headroom above a lowered budget kept for those, never past the title's own budget.
+inline constexpr u64 kSmallReserveBytes = u64{128} << 20;
+
+// The ceiling the reserve may reach (the title's own budget, `own`): only for a budget asked for at launch
+// (--stream-budget) with the process's card budget known; an automatic budget or an unknown card budget has none.
+[[nodiscard]] constexpr u64 small_reserve_native_ceiling(u8 from, u64 own, u64 process_budget) noexcept {
+  return from == kBudgetAsked && process_budget > 0 ? own : 0;
+}
+// The budget a hand-out of `bytes` goes by: a small one's may reach kSmallReserveBytes past a lowered `budget`
+// (never past `native`, 0: no reserve), a large one's is `budget`.
+[[nodiscard]] constexpr u64 budget_limit_for(u64 bytes, u64 budget, u64 native) noexcept {
+  if (bytes <= kSmallReserveMaxAlloc && native > budget) {
+    const u64 raised = budget + kSmallReserveBytes < budget ? ~u64{0} : budget + kSmallReserveBytes;
+    return raised < native ? raised : native;
+  }
+  return budget;
+}
+// Whether a hand-out of `alloc_bytes` charging `charge_bytes` fits over `used`.
+[[nodiscard]] constexpr bool allows_handout(u64 used, u64 alloc_bytes, u64 charge_bytes, u64 budget,
+                                            u64 native) noexcept {
+  const u64 after = used + charge_bytes < used ? ~u64{0} : used + charge_bytes;
+  return after <= budget_limit_for(alloc_bytes, budget, native);
+}
+
 // The longest run of free slots in a small page's bitmap: its start and
 // length.
 [[nodiscard]] constexpr std::pair<u32, u32> longest_free(u16 used) noexcept {
@@ -282,6 +311,10 @@ inline constexpr usize kBlocksCpu = 0, kBlocksGpu = 1, kSlotsCpu = 2, kSlotsGpu 
 [[nodiscard]] u64 committed_bytes() noexcept;
 // As before install and open (tests).
 void reset();
+// LARP_NEO_STREAM_SMALL_RESERVE as tests want it (none: the switch).
+void set_small_reserve_for_tests(std::optional<bool> on) noexcept;
+// The ceiling the small reserve goes by now (0: none).
+[[nodiscard]] u64 small_reserve_ceiling() noexcept;
 
 // ---- A refused streaming thread parks (upstream #3746, behind LARP_NEO_PAGER_PARK=1, off by default) ----
 

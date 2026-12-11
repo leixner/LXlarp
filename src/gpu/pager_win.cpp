@@ -48,6 +48,31 @@ std::atomic<usize> g_reserved{0};
 // Where the title's pool budget came from: kBudgetTitles until lower_budget
 // lowers it.
 std::atomic<u8> g_budget_from{kBudgetTitles};
+// The title's own pool budget, the small reserve's ceiling, where lower_budget lowered it with the reserve on
+// (0: no reserve).
+std::atomic<u64> g_native_budget{0};
+std::atomic<int> g_small_reserve_for_tests{-1};
+
+// LarpCity Neo: upstream's reserve is behind LARP_NEO_STREAM_SMALL_RESERVE=1 (off by default) until it is gated;
+// without it the ceiling is 0, upstream's own "no reserve".
+bool small_reserve_on() {
+  if (const int t = g_small_reserve_for_tests.load(std::memory_order_relaxed); t >= 0) return t != 0;
+  static const bool on = [] {
+    char value[16];
+    const DWORD n = GetEnvironmentVariableA("LARP_NEO_STREAM_SMALL_RESERVE", value, sizeof value);
+    std::string_view v = n != 0 && n < sizeof value ? std::string_view(value, n) : std::string_view();
+    while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n'))
+      v.remove_suffix(1);
+    const bool asked = v == "1" || (v.size() == 2 && _strnicmp(v.data(), "on", 2) == 0);
+    log_text(Level::Info, "larp_gpu::neo",
+             std::format("neo: 128 MiB above a lowered stream budget for allocations of 256 KiB or less (upstream "
+                         "#4097) (LARP_NEO_STREAM_SMALL_RESERVE, off unless 1) on={}",
+                         asked));
+    return asked;
+  }();
+  return on;
+}
 
 std::atomic<u64> g_frame[kCounts];
 std::atomic<u64> g_breaches{0};
@@ -337,7 +362,7 @@ struct State {
       }
     }
     const u64 asked = u64{n} * kSlot;
-    if (t.used() == t.budget()) {
+    if (!allows_handout(t.used(), asked, kPage, t.budget(), g_native_budget.load(std::memory_order_relaxed))) {
       refuse(kRefusedBudget, asked);
       return std::nullopt;
     }
@@ -472,6 +497,8 @@ void lower_budget() {
   }
   write64(t.budget, asked);
   g_budget_from.store(from, std::memory_order_relaxed);
+  const u64 reserve_ceiling = small_reserve_on() ? small_reserve_native_ceiling(from, own, process) : 0;
+  g_native_budget.store(reserve_ceiling, std::memory_order_relaxed);
   const auto mb = [&](usize k) {
     std::string out;
     for (usize i = 0; i < kCategories; ++i) {
@@ -480,10 +507,18 @@ void lower_budget() {
     }
     return out;
   };
-  log_text(Level::Info, kModule,
-           std::format("streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category "
-                       "budgets from {} MB to {} MB",
-                       own >> 20, asked >> 20, source, mb(0), mb(1)));
+  if (reserve_ceiling > asked) {
+    const u64 reserve_mb = (budget_limit_for(kSmallReserveMaxAlloc, asked, reserve_ceiling) - asked) >> 20;
+    log_text(Level::Info, kModule,
+             std::format("streamed memory: the title's pool budget lowered from {} MB to {} MB (+{} MB reserve for "
+                         "<=256 KiB allocations, {}), its category budgets from {} MB to {} MB",
+                         own >> 20, asked >> 20, reserve_mb, source, mb(0), mb(1)));
+  } else {
+    log_text(Level::Info, kModule,
+             std::format("streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category "
+                         "budgets from {} MB to {} MB",
+                         own >> 20, asked >> 20, source, mb(0), mb(1)));
+  }
 }
 
 // A chunk of a resource map, 24 bytes from +16: {source, destination, size};
@@ -664,10 +699,17 @@ void reset() {
   g_arena[1].store(0, std::memory_order_relaxed);
   g_reserved.store(0, std::memory_order_relaxed);
   g_budget_from.store(kBudgetTitles, std::memory_order_relaxed);
+  g_native_budget.store(0, std::memory_order_relaxed);
   for (auto& c : g_frame) c.store(0, std::memory_order_relaxed);
   g_breaches.store(0, std::memory_order_relaxed);
   g_committed.store(0, std::memory_order_relaxed);
 }
+
+void set_small_reserve_for_tests(std::optional<bool> on) noexcept {
+  g_small_reserve_for_tests.store(on ? (*on ? 1 : 0) : -1, std::memory_order_relaxed);
+}
+
+u64 small_reserve_ceiling() noexcept { return g_native_budget.load(std::memory_order_relaxed); }
 
 }  // namespace detail
 
@@ -834,7 +876,7 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
       block_bytes += round64k(s);
   }
   const u64 total = block_bytes + u64{(slot_bytes + 0xFFFF) & 0xFFFF'0000u};
-  if (t.used() + total > t.budget()) {
+  if (!allows_handout(t.used(), total, total, t.budget(), g_native_budget.load(std::memory_order_relaxed))) {
     t.starve();
     refuse(kRefusedBudget, total);
     refused = detail::RefusalKind{};

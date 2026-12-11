@@ -429,6 +429,67 @@ TEST(gpu_pager_a_block_a_read_still_writes_rests) {
   CHECK(pd::committed_bytes() == 0 && pd::breaches() == 0);
 }
 
+// Upstream #4097 (pager.rs small_alloc_reserve_protects_small_handouts_without_raising_large_cap): with a budget asked
+// for at launch, hand-outs of 256 KiB or less may use up to 128 MiB past it, never past the title's own budget.
+TEST(gpu_pager_a_small_reserve_past_a_lowered_budget_is_for_small_hand_outs_only) {
+  constexpr u64 kKib = u64{1} << 10;
+  const u64 lowered = 2800 * kMib;
+  const u64 native = 6236 * kMib;
+  CHECK(pd::budget_limit_for(64 * kKib, lowered, native) == (2800 + 128) * kMib);
+  CHECK(pd::budget_limit_for(256 * kKib, lowered, native) == (2800 + 128) * kMib);
+  CHECK(pd::budget_limit_for(320 * kKib, lowered, native) == lowered);
+  CHECK(pd::budget_limit_for(4 * kMib, lowered, native) == lowered);
+  CHECK(pd::budget_limit_for(64 * kKib, native, 0) == native);
+  CHECK(pd::budget_limit_for(64 * kKib, native, native) == native);
+  CHECK(pd::budget_limit_for(64 * kKib, (6236 - 32) * kMib, native) == native);
+  CHECK(pd::small_reserve_native_ceiling(pd::kBudgetAsked, native, 7131 * kMib) == native);
+  CHECK(pd::small_reserve_native_ceiling(pd::kBudgetAuto, native, 7131 * kMib) == 0);
+  CHECK(pd::small_reserve_native_ceiling(pd::kBudgetAsked, native, 0) == 0);
+  CHECK(pd::allows_handout(lowered, 64 * kKib, kPage, lowered, native));
+  CHECK(pd::allows_handout(lowered, 256 * kKib, 256 * kKib, lowered, native));
+  CHECK(!pd::allows_handout(lowered, 256 * kKib + 4096, kPage, lowered, native));
+  CHECK(!pd::allows_handout(lowered, 256 * kKib + kPage, 256 * kKib + kPage, lowered, native));
+  CHECK(!pd::allows_handout((2800 + 128) * kMib, 64 * kKib, kPage, lowered, native));
+}
+
+TEST(gpu_pager_the_small_reserve_takes_hand_outs_past_a_launch_budget_with_its_switch) {
+  const gpu::cardmem::CardmemHooks card_before = gpu::cardmem::cardmem_hooks();
+  gpu::cardmem::CardmemHooks card;
+  card.host_initialized = [] { return true; };
+  card.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {u64{6} << 30, 0, 0, 0};
+    return true;
+  };
+  gpu::cardmem::set_cardmem_hooks(card);
+  for (const bool on : {true, false}) {
+    gpu::cardmem::detail::reset();
+    pd::set_small_reserve_for_tests(on);
+    Arena a(8, 0);
+    REQUIRE(a.base != 0);
+    pd::reset();
+    g_title.budget = 3000 * kMib;
+    pg::install(where(), nullptr, 2 * kPage);
+    pg::open(a.base, a.len);
+    CHECK(g_title.budget == 2 * kPage);
+    CHECK(pd::small_reserve_ceiling() == (on ? 3000 * kMib : 0));
+    // The lowered budget filled by a large hand-out.
+    Map big(1, 0, {2 * kPage});
+    CHECK(pg::alloc_map(big.bytes));
+    // A small one past it: the reserve's with the switch, refused without.
+    Map small(1, 0, {4096});
+    CHECK(pg::alloc_map(small.bytes) == on);
+    // A large one past it: refused either way.
+    Map large(1, 0, {5 * kPage});
+    CHECK(!pg::alloc_map(large.bytes));
+    if (on) pg::free_map(small.bytes);
+    pg::free_map(big.bytes);
+    CHECK(g_title.used == 0 && pd::breaches() == 0);
+  }
+  pd::set_small_reserve_for_tests(std::nullopt);
+  gpu::cardmem::set_cardmem_hooks(card_before);
+  gpu::cardmem::detail::reset();
+}
+
 TEST(gpu_pager_lowers_the_titles_budgets_for_the_launch_or_a_small_card) {
   constexpr u64 kGib = u64{1} << 30;
   const auto categories = [] {
