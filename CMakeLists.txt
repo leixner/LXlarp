@@ -616,6 +616,7 @@ if(LARP_TESTS)
     tests/unit/shader/structure_test.cpp
     tests/unit/shader/resource_test.cpp
     tests/unit/shader/emit_test.cpp
+    tests/unit/shader/emit_lower_test.cpp
     tests/unit/shader/emit_rcp_test.cpp
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
