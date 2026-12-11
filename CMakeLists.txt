@@ -595,6 +595,7 @@ if(LARP_TESTS)
     tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
     tests/unit/gpu/list_test.cpp
+    tests/unit/gpu/pipeline_manifest_neo_test.cpp
     tests/unit/gpu/pipeline_test.cpp
     tests/unit/gpu/pipeline_async_test.cpp
     tests/unit/gpu/query_test.cpp
