@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "larp/gpu/host_adapter.h"
+#include "larp/gpu/queues.h"
 
 namespace larp::gpu::host {
 
@@ -284,6 +285,16 @@ Host* initialized(HostCell& cell) noexcept {
 }
 
 Host* host_if_initialized() noexcept { return initialized(host_cell()); }
+
+std::mutex& graphics_queue_lock() noexcept {
+  static std::mutex lock;
+  return lock;
+}
+
+bool is_graphics_queue(const void* queue) noexcept {
+  const Host* const h = host_if_initialized();
+  return h != nullptr && queue != nullptr && h->queues[queues::kGraphics] == queue;
+}
 
 Host* host() {
   HostCell& cell = host_cell();

@@ -1,5 +1,8 @@
 // host.rs's Host, create() and host() on stand-ins (gpu/host.h). The Rust has no tests for this section.
+#include <atomic>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <vector>
 
@@ -178,4 +181,44 @@ TEST(gpu_host_host_without_device_says_once_and_stays_none) {
   CK(ho::host_if_initialized() == nullptr);
   { auto old = ho::detail::reset_host_cell(); }
   g_device_ok = true;
+}
+
+// Upstream #5673: graphics-queue work on two threads never overlaps; other queues' work does not wait for the lock.
+TEST(gpu_host_graphics_queue_lock_serializes_graphics_and_leaves_others) {
+  std::mutex lock;
+  std::atomic<int> inside{0};
+  std::atomic<int> overlap{0};
+  std::atomic<int> ready{0};
+  const auto graphics = [&] {
+    ready.fetch_add(1);
+    while (ready.load() < 2) std::this_thread::yield();
+    for (int i = 0; i < 2000; ++i) {
+      ho::detail::with_graphics_lock_for(lock, true, [&] {
+        if (inside.fetch_add(1, std::memory_order_acq_rel) != 0) overlap.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+        inside.fetch_sub(1, std::memory_order_acq_rel);
+      });
+    }
+  };
+  std::thread a(graphics);
+  std::thread b(graphics);
+  a.join();
+  b.join();
+  CHECK(overlap.load() == 0);
+  // Held, the compute queue's work still runs; the graphics answer is returned.
+  const std::lock_guard<std::mutex> held(lock);
+  int compute = 0;
+  for (int i = 0; i < 2000; ++i) ho::detail::with_graphics_lock_for(lock, false, [&] { ++compute; });
+  CHECK(compute == 2000);
+  CHECK(!lock.try_lock());
+  // Not a made host's queue: no lock.
+  CHECK(!ho::is_graphics_queue(nullptr));
+}
+
+TEST(gpu_host_graphics_queue_lock_returns_what_the_call_does) {
+  std::mutex lock;
+  CHECK(ho::detail::with_graphics_lock_for(lock, true, [] { return 7; }) == 7);
+  CHECK(ho::detail::with_graphics_lock_for(lock, false, [] { return 8; }) == 8);
+  CHECK(lock.try_lock());
+  lock.unlock();
 }
