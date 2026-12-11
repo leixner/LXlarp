@@ -29,7 +29,7 @@ function Invoke-InVs([string]$command) {
 
 if ($all -or $BuildOnly) {
   Invoke-InVs ("cmake -S `"$src`" -B `"$Bin`" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl " +
-               "-DLARP_RUST_GPU=OFF && cmake --build `"$Bin`"")
+               "-DLARP_RUST_GPU=OFF && cmake --build `"$Bin`" -- -k 0")  # -k 0: every failing file, not only the first
 }
 
 if ($all -or $Unit) {
