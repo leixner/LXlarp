@@ -110,6 +110,9 @@ TEST(xsystem_device_type_and_names_for_both_consoles) {
   CHECK(xsystem::RegQueryValueExW(key, L"ConsoleMode", nullptr, &kind, nullptr, &size) == 0);
   CHECK(kind == 4);
   CHECK(size == 4);
+  // A reserved argument that is not null is refused (upstream #5712).
+  u32 reserved = 0;
+  CHECK(xsystem::RegQueryValueExW(key, L"ConsoleMode", &reserved, nullptr, nullptr, nullptr) == 87);
 
   using Analytics = xsystem::AnalyticsInfo*(const Object*, xsystem::AnalyticsInfo*);
   const auto analytics = slot<Analytics>(xsystem::analytics_object, 3);
@@ -120,6 +123,8 @@ TEST(xsystem_device_type_and_names_for_both_consoles) {
   CHECK(kind == 4);
   xsystem::AnalyticsInfo info;
   std::memset(&info, 0xff, sizeof info);
+  // No buffer: none back (upstream #5635).
+  CHECK(analytics(&xsystem::analytics_object, nullptr) == nullptr);
   CHECK(analytics(&xsystem::analytics_object, &info) == &info);
   CHECK(text_of(info.family) == "Xbox");
   CHECK(text_of(info.form) == "Xbox Series S");
