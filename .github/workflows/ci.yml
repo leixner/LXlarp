@@ -1,0 +1,36 @@
+name: Build and test
+
+# Every pull request and every push to main: the C++ tree built on Windows (MSVC, Ninja, Debug) without the
+# Rust GPU layer (-DLARP_RUST_GPU=OFF, so no submodule or Rust toolchain is needed), then larp_unit and the
+# refdiff tests. A pull request is merged only with this green. See CONTRIBUTING.md.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: pwsh
+        run: .github/ci/build-and-test.ps1 -Bin "${{ runner.temp }}\build" -BuildOnly
+      - name: Unit tests (larp_unit)
+        shell: pwsh
+        run: .github/ci/build-and-test.ps1 -Bin "${{ runner.temp }}\build" -Unit
+      - name: Reference tests (refdiff)
+        shell: pwsh
+        run: .github/ci/build-and-test.ps1 -Bin "${{ runner.temp }}\build" -Refdiff
