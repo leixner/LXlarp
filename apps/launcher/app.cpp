@@ -376,8 +376,8 @@ void page_updates(Build& b, const State& s) {
   b.fact("Installed", std::format("{} ({})", s.build.empty() ? std::string("unknown build") : s.build,
                                   s.flavor == Flavor::Amd ? "Windows AMD" : "Windows NVIDIA"));
   b.text("The launcher never looks for updates by itself and never downloads or installs anything.");
-  b.dim("The button makes one request to api.github.com for the public list of LarpCity Neo releases. It sends the "
-        "name \"LarpNeo-Launcher\" and nothing about you, this PC or your game.");
+  b.dim("The button makes one request to api.github.com for the public list of LXlarp++ releases. It sends the "
+        "name \"LXlarp-Launcher\" and nothing about you, this PC or your game.");
   b.button("update:check", s.check == Busy::Yes ? "Checking…" : "Check for a new Neo test", s.check != Busy::Yes,
            true);
   if (s.check == Busy::Failed) b.banner(s.check_error, Tone::Warn);
@@ -566,7 +566,7 @@ Result<RunEnd> App::play_and_wait() {
 
 ui::View App::view() const {
   ui::View v;
-  v.brand = L"LarpCity Neo";
+  v.brand = L"LXlarp++";
   v.brand_note = wide(std::format("{}{}", s.build.empty() ? std::string("C++ edition") : s.build,
                                   s.flavor == Flavor::Amd ? " · AMD" : " · NVIDIA"));
   v.nav = {L"Play", L"This PC", L"Settings", L"Tools", L"Updates"};
@@ -599,7 +599,7 @@ void App::save_choices() {
   const Path file = s.root / L"launcher.ini";
   Ini ini;
   if (Result<std::string> text = read_file(file)) ini = Ini::parse(*text);
-  else ini = Ini::parse("; LarpCity Neo's launcher: what the Play page was last set to. Safe to delete.\r\n");
+  else ini = Ini::parse("; LXlarp++'s launcher: what the Play page was last set to. Safe to delete.\r\n");
   ini.put("console", name(s.console));
   ini.put("input", name(s.input));
   ini.put("intro", s.intro ? "on" : "off");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnose common LarpCity Neo startup/runtime failures from play.log.
+"""Diagnose common LXlarp++ startup/runtime failures from play.log.
 
 This is a best-effort triage helper. It does not modify the installation or
 claim that an unrecognized log is healthy.
@@ -121,7 +121,7 @@ def analyze(log_text: str, path_exists: Callable[[str], bool] | None = None) -> 
 
 
 def render_text(report: dict) -> str:
-    lines = ["LarpCity Neo log diagnosis"]
+    lines = ["LXlarp++ log diagnosis"]
     lines.append(f"Build: {report['build'] or 'not found'}")
     adapter = report["adapter"]
     if adapter:
@@ -145,7 +145,7 @@ def render_text(report: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Summarize known LarpCity Neo runtime failures in a play.log."
+        description="Summarize known LXlarp++ runtime failures in a play.log."
     )
     parser.add_argument("log", type=Path, help="path to play.log")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")

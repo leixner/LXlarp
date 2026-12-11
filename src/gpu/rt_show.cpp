@@ -8,6 +8,7 @@
 
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
+#include "larp/gpu/host_list.h"
 
 namespace larp::gpu::rt {
 
@@ -99,6 +100,7 @@ std::optional<std::pair<u64, u64>> structure(const list::HostList* list, std::op
     });
     return std::nullopt;
   }
+  if (list != nullptr) list->note_rt_read();
   const u64 pool = ready->copies.gpu;
   if (title) {
     // What the list keeps, taken under the map's lock as the Rust's look-up holds it.
@@ -240,6 +242,7 @@ bool heap_structures(const list::HostList* list, std::string_view hash) {
     count(hash, kPDropped);
     return false;
   }
+  if (list != nullptr) list->note_rt_read();
   h(kHDispatches).fetch_add(1, std::memory_order_relaxed);
   // A slot the title wrote with another view since is let go of here.
   std::vector<std::pair<u64, u64>> entries;

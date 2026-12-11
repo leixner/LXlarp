@@ -24,9 +24,13 @@
 #include <array>
 #include <atomic>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "larp/core/base.h"
 #include "larp/gpu/ffx.h"
@@ -60,6 +64,9 @@ struct FsrfgCalls {
   std::optional<ffx::BackendDx12> (*backend)() = nullptr;
   std::optional<std::string> (*provider)(ffx::Library library, ffx::Context* context) = nullptr;
   ffx::Resource (*resource)(ID3D12Resource* texture, u32 state) = nullptr;
+  // ffx::versions and ffx::fg_version_wanted.
+  std::vector<std::pair<u64, std::string>> (*versions)(ffx::Library library, u64 create_desc_type) = nullptr;
+  std::optional<std::string> (*fg_version)() = nullptr;
   // The module's lines: level 0 debug, 1 info, 2 warn, 3 error. Unset: core log.
   void (*log)(int level, const std::string& text) = nullptr;
 };
@@ -123,6 +130,60 @@ class Context {
 };
 
 namespace detail {
+
+// Upstream larp #5617 (#2902, #5510): an AMD runtime's newest frame-generation
+// provider can fail to make a context (FidelityFX 6 on 4.0.1 under RADV) where
+// an older one it offers works.
+using Offered = std::vector<std::pair<u64, std::string>>;
+using Provider = std::pair<u64, std::string>;
+
+// "3.1.6" as {3, 1, 6}: each part's leading digits, 0 for none.
+[[nodiscard]] std::vector<u32> version_tuple(std::string_view name);
+// `offered` is `requested` (any case, trimmed) or starts with it and a dot.
+[[nodiscard]] bool version_matches(std::string_view requested, std::string_view offered) noexcept;
+// LARP_FSR_FG_VERSION's provider: the newest offered that matches, on the AMD
+// runtime only (logged; an unmatched one is warned and none).
+[[nodiscard]] std::optional<Provider> resolve_version_override(ffx::Library library,
+                                                               const std::optional<std::string>& requested,
+                                                               const Offered& offered);
+// The offered providers but the newest, newest first.
+[[nodiscard]] Offered fallback_providers(const Offered& offered);
+// The module's line.
+void say_line(int level, const std::string& text);
+
+// Makes a context with `try_create(override)`: pinned first (and unpinned once
+// if it fails); else unpinned, then each older offered provider in turn. Only
+// the AMD runtime is pinned; DittoSR is tried once, as it is.
+template <class F, class O>
+auto create_with_fallback(ffx::Library library, const std::optional<Provider>& pinned, O&& offered, F&& try_create)
+    -> decltype(try_create(std::optional<u64>{})) {
+  if (library != ffx::Library::Amd) return try_create(std::nullopt);
+  if (pinned) {
+    auto made = try_create(pinned->first);
+    if (made) return made;
+    say_line(2, std::format("frame generation: the pinned LARP_FSR_FG_VERSION provider failed, retrying unpinned "
+                            "provider={} id={} error={}",
+                            pinned->second, pinned->first, made.error()));
+    return try_create(std::nullopt);
+  }
+  auto made = try_create(std::nullopt);
+  if (made) return made;
+  const Offered fallbacks = fallback_providers(offered());
+  if (fallbacks.empty()) return made;
+  say_line(2, std::format("frame generation: the default provider could not make a context, trying older offered "
+                          "providers error={}",
+                          made.error()));
+  for (const auto& [id, name] : fallbacks) {
+    made = try_create(id);
+    if (made) {
+      say_line(1, std::format("frame generation: the fallback provider made the context provider={} id={}", name, id));
+      return made;
+    }
+    say_line(2, std::format("frame generation: a fallback provider failed provider={} id={} error={}", name, id,
+                            made.error()));
+  }
+  return made;
+}
 
 // The descriptions, as fsrfg.rs declares them (x64 layouts asserted).
 // ffxCreateContextDescFrameGeneration.

@@ -203,6 +203,7 @@ void heap_blocks(Heaps* heaps, u64* count, u64* bytes) {
 // The allocator and its pools, kept for the run; null where none could be
 // made, or before the first texture.
 std::once_flag g_made;
+std::atomic<u64> g_block{kBlock};
 std::atomic<Heaps*> g_allocator{nullptr};
 
 HRESULT make_allocator(ID3D12Device* device, Heaps** out) {
@@ -220,8 +221,12 @@ HRESULT make_allocator(ID3D12Device* device, Heaps** out) {
                                   reinterpret_cast<void**>(&adapter));
   factory->Release();
   if (FAILED(hr)) return hr;
+  DXGI_ADAPTER_DESC desc{};
+  const u64 dedicated = SUCCEEDED(adapter->GetDesc(&desc)) ? static_cast<u64>(desc.DedicatedVideoMemory) : 0;
+  const u64 block = block_for(dedicated);
+  g_block.store(block, std::memory_order_relaxed);
   // The allocator holds the device and the adapter it is given.
-  hr = create(device, adapter, kBlock, out);
+  hr = create(device, adapter, block, out);
   adapter->Release();
   return hr;
 }
@@ -234,7 +239,7 @@ Heaps* allocator(ID3D12Device* device) {
       log_text(Level::Info, kModule,
                std::format("placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the "
                            "layer's pools, a heap made while the card's budget allows",
-                           kBlock >> 20));
+                           block() >> 20));
       g_allocator.store(made, std::memory_order_release);
     } else {
       log_text(Level::Error, kModule,
@@ -247,6 +252,8 @@ Heaps* allocator(ID3D12Device* device) {
 
 }  // namespace
 
+u64 block() noexcept { return g_block.load(std::memory_order_relaxed); }
+
 void set_texheap_hooks(const TexheapHooks& hooks) noexcept { g_hooks = hooks; }
 const TexheapHooks& texheap_hooks() noexcept { return g_hooks; }
 
@@ -258,7 +265,7 @@ ID3D12Resource* texture(const D3D12_RESOURCE_DESC* desc, u32 state, const std::s
   ID3D12Resource* made = nullptr;
   u64 bytes = 0, saved = 0;
   u32 how = 0;
-  const bool grow = cardmem::may_grow(kBlock);
+  const bool grow = cardmem::may_grow(block());
   const HRESULT hr = place_texture(heaps, device, desc, static_cast<D3D12_RESOURCE_STATES>(state), grow, &made,
                                    &bytes, &how, &saved);
   if (FAILED(hr) || made == nullptr) {

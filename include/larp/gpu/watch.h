@@ -86,6 +86,8 @@ struct WatchCalls {
   std::optional<std::string> (*env_guard_hot)() = nullptr;
   u64 (*now_ns)() = nullptr;
   void (*info)(const std::string& line) = nullptr;
+  // A warning line.
+  void (*warn)(const std::string& line) = nullptr;
 };
 [[nodiscard]] const WatchCalls& watch_calls() noexcept;
 void set_watch_calls(const WatchCalls& calls) noexcept;
@@ -157,6 +159,31 @@ void insert_ahead_run(std::vector<Run>& ahead, usize first, usize last);
                                                   const std::function<bool(usize, usize)>& ask);
 [[nodiscard]] usize first_missing(const std::set<usize>& set, usize first, usize last);
 [[nodiscard]] std::vector<Run> missing_runs(const std::set<usize>& set, usize first, usize last);
+
+// What a piece of a run to guard is, as the system tells it (upstream larp
+// #5414). In order: of two that share a block, the later one names it.
+enum class Piece : u8 {
+  // Nothing committed there: noted absent.
+  Hole,
+  // A mapped view: ours to guard.
+  View,
+  // Committed and no view: other memory's (a thread's stack, a heap).
+  Other,
+};
+// What a region with this state and type is to the guards.
+[[nodiscard]] Piece piece_of(u32 state, u32 type) noexcept;
+struct PieceRun {
+  usize from = 0, to = 0;
+  Piece kind = Piece::Hole;
+  friend bool operator==(const PieceRun&, const PieceRun&) = default;
+};
+// Blocks [from, to) in runs of one kind, in order, from the system's regions
+// there (bytes). A block two regions share is the later kind, so a block with
+// any page of other memory in it is not touched; blocks no region names are holes.
+[[nodiscard]] std::vector<PieceRun> block_runs(usize from, usize to, std::span<const PieceRun> regions);
+// Blocks [from, to) in runs of one kind, asked of WatchCalls::virtual_query:
+// where it fails, the rest is other memory.
+[[nodiscard]] std::vector<PieceRun> pieces(usize from, usize to);
 
 namespace detail {
 // Everything back to the start (the journal, the guards, the spans, the

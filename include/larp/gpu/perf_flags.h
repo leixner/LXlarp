@@ -29,6 +29,15 @@ namespace larp::gpu::perf_flags {
 [[nodiscard]] bool opt_release_held();
 // LARP_OPT_SKIP_UNTOUCHED_LISTS: skip submitting untouched title command lists.
 [[nodiscard]] bool opt_skip_untouched_lists();
+// LARP_OPT_RECORD_PRIORITY (upstream #3751, opt-in unlike the flags above): 1 (`1` or `on`) raises the title's
+// recording threads to THREAD_PRIORITY_HIGHEST (list's recording_priority); 2 (`ab`) switches that at every
+// frame-rate line, for a measurement in one run; 0 (unset or anything else) leaves them as the title made them.
+// Read once, said once.
+[[nodiscard]] u8 opt_record_priority();
+// opt_record_priority's mode if it has been read (at the first reset of a title list), else 0, without reading it.
+[[nodiscard]] u8 record_priority_if_read() noexcept;
+// The mode a value of LARP_OPT_RECORD_PRIORITY asks for.
+[[nodiscard]] u8 record_priority_mode(std::optional<std::string_view> value) noexcept;
 
 // For tests: a switch's answer whatever the environment says (0 off, 1 on;
 // none: what the environment said). Not for the title's threads.
@@ -43,6 +52,8 @@ enum class Flag : u8 {
 };
 namespace detail {
 void force(Flag flag, std::optional<bool> on) noexcept;
+// opt_record_priority's mode as a test wants it (none: the environment's).
+void force_record_priority(std::optional<u8> mode) noexcept;
 }
 
 }  // namespace larp::gpu::perf_flags

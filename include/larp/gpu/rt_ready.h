@@ -34,6 +34,8 @@ inline constexpr u32 kPositionCounts = 16;
 static_assert(kCountDwords <= kPositionCountsAt);
 // Dwords of the counts buffer.
 inline constexpr u32 kCountsDwords = kPositionCountsAt + kPositionCounts;
+// Bytes of the counts buffer (u252).
+inline constexpr u64 kCountsBytes = u64{kCountsDwords} * 4;
 // Bytes of vertex format 16's header before the vertex buffer (kPositions).
 inline constexpr u64 kHeader = 32;
 // D3D12_RAYTRACING_TIER_1_1.
@@ -134,6 +136,10 @@ struct Ready {
 // Ready if it is made, without making it.
 [[nodiscard]] const Ready* made() noexcept;
 [[nodiscard]] std::optional<Ready> make_ready();
+// The counts buffer (u252), named. Only the Rust's diagnostics builds read it on the CPU, which the port has not:
+// with `on_card` (LARP_NEO_RT_COUNTS_ON_CARD=1, upstream #2335) it is in the card's own memory, so the replacement
+// shaders' InterlockedAdd on it do not cross the bus; else in memory the CPU maps, zeroed, as in the release.
+[[nodiscard]] HostRef make_counts(bool on_card);
 // The pool (in unordered access for good) and its passes; sets rt-3's pool. A reserved buffer where one can be
 // made, else whole.
 [[nodiscard]] std::optional<Copies> make_copies(const HostRef& device, u64 size);
@@ -167,6 +173,10 @@ struct ReadyCalls {
   HostRef (*device5)(const HostRef& device) = nullptr;
   // Host::shared_buffer(Pool::RayTracing, size): the buffer and its mapping (none: none).
   std::optional<std::pair<HostRef, u8*>> (*shared_buffer)(u64 size) = nullptr;
+  // Host::uav_buffer(Pool::RayTracing, size): a buffer in the card's memory (null: none).
+  HostRef (*uav_buffer)(u64 size) = nullptr;
+  // LARP_NEO_RT_COUNTS_ON_CARD=1 (read once and said once; unset: off).
+  bool (*counts_on_card)() = nullptr;
   // heaps::buffer(device, Kind::Card, Pool::RayTracing, size, state, ALLOW_UNORDERED_ACCESS) (null: none).
   HostRef (*heaps_buffer)(const HostRef& device, u64 size, u32 state) = nullptr;
   // made::at(what, size).

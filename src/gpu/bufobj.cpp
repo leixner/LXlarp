@@ -436,6 +436,14 @@ bool lock_closing(const Object& object) {
   return seen;
 }
 
+bool lock_closing_left(const Object& object) {
+  u32 n = object.open_.load(kRelaxed);
+  bool seen = false;
+  while (n != 0 && !seen) seen = object.open_.compare_exchange_weak(n, n - 1, kRelaxed, kRelaxed);
+  if (seen) object.events_.fetch_add(1, kRelaxed);
+  return seen;
+}
+
 void closed(const Object&, Closed how) {
   if (how == Closed::BeforeUse) add(kClosesBeforeUse, 1);
 }

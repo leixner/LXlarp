@@ -339,6 +339,13 @@ using Packs = std::span<const std::pair<u8, std::optional<u8>>>;
 [[nodiscard]] bool is_type_neutral_passthrough(const ir::Inst& u, std::span<const ir::Reg> regs);
 [[nodiscard]] bool is_int_only_consumer(const ir::Inst& u, std::span<const ir::Reg> regs);
 
+// The largest exponent field Lower::rcp_rounded corrects: above it the reciprocal is near or
+// below the smallest normal, where a host that flushes denormals may return zero (#3251).
+inline constexpr u32 kRcpExpMax = 251;
+// Lower::rcp_rounded on bits: `r` (near `1 / a`) moved to the rounded reciprocal (lower.rs
+// `rcp_rounded_bits`, for the unit tests).
+[[nodiscard]] u32 rcp_rounded_bits(u32 a, u32 r) noexcept;
+
 }  // namespace larp::shader::emit::lower
 
 // Types of the submodules of lower.rs (rayquery.rs, halves.rs, lower/perm.rs, intersect.rs).
@@ -368,6 +375,9 @@ struct Lower {
   std::set<ir::Value> read_phis_;
   const std::map<ir::Value, std::pair<usize, u32>>& params_;
   std::optional<V> user_data_;
+  // The shader::kUserZero dword once loaded, and whether it is being loaded (user_at).
+  std::optional<V> user_zero_;
+  bool user_zero_loading_ = false;
   std::map<u32, UserData> user_reads_;
   std::set<std::pair<u8, u32>> half_views_;
   u32 half_accesses_ = 0;

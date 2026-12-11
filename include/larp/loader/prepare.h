@@ -3,6 +3,8 @@
 // Pure byte manipulation: testable on any host, and byte-equal to Rust.
 #pragma once
 
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -31,5 +33,16 @@ struct PreparedImage {
 //  - FORCE_INTEGRITY cleared, checksum zeroed.
 // `original` and `arena` must outlive the result's `info`.
 [[nodiscard]] Result<PreparedImage> prepare(std::span<const u8> original, Arena& arena) noexcept;
+
+namespace detail {
+// Offsets of the PE file header and optional header, checked: the "PE\0\0" signature at e_lfanew, and each header
+// inside the file (upstream larp #5710).
+[[nodiscard]] std::optional<usize> file_header_offset(std::span<const u8> d);
+[[nodiscard]] std::optional<usize> optional_header_offset(std::span<const u8> d);
+// The RVA an IMAGE_REL_BASED_DIR64 entry of the block at `page` patches, and the RVA of a TLS directory's
+// AddressOfCallbacks; none past 4 GiB or (the first) for another type (upstream larp #5663).
+[[nodiscard]] std::optional<u32> dir64_target(u32 page, u16 entry) noexcept;
+[[nodiscard]] std::optional<u32> tls_callbacks_rva(u32 directory_rva) noexcept;
+}  // namespace detail
 
 }  // namespace larp::loader

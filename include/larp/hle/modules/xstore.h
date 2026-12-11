@@ -5,8 +5,10 @@
 // checks) fails with the documented store network error.
 #pragma once
 
+#include <cstddef>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <string_view>
 #include <vector>
 
@@ -27,18 +29,27 @@ inline constexpr xgameruntime::Guid kDurablesIid{0x2d42fea5, 0xe71d, 0x4b76, {0x
 // The documented "failed to communicate with the store network".
 inline constexpr Hresult kNetworkError = static_cast<Hresult>(0x89245301u);
 
-// The game licence, as the public API lays it out.
+// The game licence, as the public API lays it out (XStoreGameLicense). Its
+// padding is explicit, so every byte the title is given is set (upstream
+// larp #5480).
 struct GameLicense {
   u8 sku_store_id[18];
   bool is_active;
   bool is_trial_owned_by_this_user;
   bool is_disc_license;
   bool is_trial;
+  u8 pad0[2];
   u32 trial_seconds_remaining;
   u8 trial_unique_id[64];
+  u8 pad1[4];
   i64 expiration;
 };
-static_assert(sizeof(GameLicense) == 104);
+static_assert(sizeof(GameLicense) == 104 && offsetof(GameLicense, is_active) == 18 &&
+              offsetof(GameLicense, is_trial_owned_by_this_user) == 19 &&
+              offsetof(GameLicense, is_disc_license) == 20 && offsetof(GameLicense, is_trial) == 21 && offsetof(GameLicense, pad0) == 22 &&
+              offsetof(GameLicense, trial_seconds_remaining) == 24 && offsetof(GameLicense, trial_unique_id) == 28 &&
+              offsetof(GameLicense, pad1) == 92 && offsetof(GameLicense, expiration) == 96);
+static_assert(std::has_unique_object_representations_v<GameLicense>, "no implicit padding");
 
 extern const xgameruntime::Object object;
 [[nodiscard]] std::span<const xgameruntime::Interface> interfaces() noexcept;

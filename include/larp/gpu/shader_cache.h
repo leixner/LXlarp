@@ -42,7 +42,8 @@ struct TranslatorHooks {
   Translation (*translate)(std::span<const u8> container) = nullptr;
   // emit::translate_quad_masked: a pixel program's quad mask variant.
   Translation (*translate_quad_masked)(std::span<const u8> container) = nullptr;
-  // shader_cache::build: what identifies the translator. False: not known.
+  // shader_cache::build: what identifies the translator, the host's being NVIDIA's included (emit::host_nvidia,
+  // upstream #2811). False: not known.
   bool (*build)(std::array<u8, 32>* out) = nullptr;
   // emit::host_uses_wave32, emit::differs_by_diagnostics, emit::rules_for.
   bool (*host_uses_wave32)() = nullptr;

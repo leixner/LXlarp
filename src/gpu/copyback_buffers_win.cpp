@@ -62,7 +62,10 @@ CopybackCalls real_copyback_calls() noexcept {
   c.host_present = [] { return host::host() != nullptr; };
   c.shape = [](const resource::HostTexture& copy) {
     const D3D12_RESOURCE_DESC d = copy.texture->GetDesc();
-    return CopyShape{d.MipLevels, d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D, d.DepthOrArraySize};
+    const bool texture = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D ||
+                         d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+                         d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    return CopyShape{d.MipLevels, d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D, d.DepthOrArraySize, texture};
   };
   c.footprints = [](const resource::HostTexture& copy, u32 sub) {
     Footprints f;
