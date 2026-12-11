@@ -31,6 +31,8 @@ TEST(sparse_install_fills_the_tables) {
   CK(c.host_present && c.tiled_resources_tier && c.env && c.on_wine && c.switch_on && c.create_reserved && c.tiles &&
      c.now_us && c.retire_buffer && c.retire && c.update_tile_mappings);
   CK(c.tiles_send == nullptr && c.geometry_tiles_sent != nullptr);
+  // The adapter's VRAM (upstream #5499's geometry check) is set (its value is the host's, if a test made one).
+  CK(c.adapter_memory != nullptr);
   const pc::PiecesCalls& q = pc::pieces_calls();
   CK(q.sparse_new && q.sparse_whole && q.sparse_span && q.sparse_resource);
   CK(q.in_arena && q.in_arena(0, 0));

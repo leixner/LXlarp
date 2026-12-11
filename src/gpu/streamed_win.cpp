@@ -19,22 +19,11 @@ constexpr std::string_view kModule = "larp_gpu::streamed";
 StreamedHooks g_hooks;
 
 // The windows last told (placed, released): our own writes into window A are
-// found in the registry through them. [0] A's base, [1] the size, [2] B's.
-std::atomic<usize> g_windows[3];
-
-std::optional<Windows> windows() noexcept {
-  const Windows w{g_windows[0].load(std::memory_order_relaxed), g_windows[1].load(std::memory_order_relaxed),
-                  g_windows[2].load(std::memory_order_relaxed)};
-  return w.size != 0 ? std::optional(w) : std::nullopt;
-}
+// found in the registry through them. Never read torn (upstream #5538).
+detail::WindowSlot g_windows;
 
 void note_windows(Windows w) {
-  if (g_windows[1].load(std::memory_order_relaxed) == w.size && g_windows[0].load(std::memory_order_relaxed) == w.cpu &&
-      g_windows[2].load(std::memory_order_relaxed) == w.gpu)
-    return;
-  g_windows[0].store(w.cpu, std::memory_order_relaxed);
-  g_windows[2].store(w.gpu, std::memory_order_relaxed);
-  g_windows[1].store(w.size, std::memory_order_relaxed);
+  if (!g_windows.note(w)) return;
   if (log_cap() >= Level::Debug)
     log_text(Level::Debug, kModule,
              std::format("streamed chunks: the pager's windows (a chunk's range is kept at its window-B address, which "
@@ -69,12 +58,7 @@ void give_up(const std::vector<std::pair<usize, usize>>& pages) {
 void set_streamed_hooks(const StreamedHooks& hooks) noexcept { g_hooks = hooks; }
 const StreamedHooks& streamed_hooks() noexcept { return g_hooks; }
 
-std::optional<usize> alias(usize at) noexcept {
-  const auto w = windows();
-  if (!w) return std::nullopt;
-  const usize bound = w->bound(at);
-  return bound != at ? std::optional(bound) : std::nullopt;
-}
+std::optional<usize> alias(usize at) noexcept { return g_windows.alias(at); }
 
 void placed(Windows windows, std::span<const std::pair<usize, usize>> all) {
   note_windows(windows);
@@ -122,7 +106,7 @@ void install() {
 
 namespace detail {
 void reset() noexcept {
-  for (auto& w : g_windows) w.store(0, std::memory_order_relaxed);
+  g_windows.clear();
 }
 }  // namespace detail
 

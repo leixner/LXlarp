@@ -106,6 +106,7 @@ class Object {
  private:
   friend void lock_opened(const Object& object);
   friend bool lock_closing(const Object& object);
+  friend bool lock_closing_left(const Object& object);
   friend void lock_event(const Object& object);
 
   u16 bind_;
@@ -181,6 +182,9 @@ void lock_opened(const Object& object);
 [[nodiscard]] u64 opened() noexcept;
 // A write lock on `object` closes: whether one was seen open.
 bool lock_closing(const Object& object);
+// A write lock closes on `object` after it left the class: its open count is balanced (one seen open: true), not
+// counted as a close unseen (upstream larp #5591).
+bool lock_closing_left(const Object& object);
 // What a close of a write lock did with the object's bytes: they went up to
 // its copy, or there is no copy yet and its first use reads title memory.
 enum class Closed : u8 { Sent, BeforeUse };

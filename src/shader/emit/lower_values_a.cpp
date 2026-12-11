@@ -6,6 +6,8 @@
 #include "lower_impl.h"
 
 #include <bit>
+#include <cmath>
+#include <string_view>
 
 namespace larp::shader::emit::lower {
 
@@ -1161,6 +1163,151 @@ bool Lower::steady(usize k, std::span<const usize> more) {
     }
   }
   return true;
+}
+
+
+// ---- the rounded reciprocal (upstream #3251) ----
+
+namespace {
+
+// Roundings to a whole number: a reciprocal they read soon after is corrected
+// (`Lower::rcp_quantized`).
+constexpr std::string_view kRcpQuantizers[] = {
+    "v_ceil_f32",    "v_floor_f32",    "v_trunc_f32",       "v_rndne_f32",       "v_fract_f32",
+    "v_cvt_u32_f32", "v_cvt_i32_f32", "v_cvt_flr_i32_f32", "v_cvt_rpi_i32_f32",
+};
+
+// The most kRcpCarriers a reciprocal may pass through to a rounding and be corrected.
+constexpr u32 kRcpQuantDepth = 1;
+
+// Float operations a reciprocal's error carries through on its way to a rounding.
+constexpr std::string_view kRcpCarriers[] = {
+    "v_mul_f32",     "v_mul_legacy_f32", "v_mac_f32",    "v_mac_legacy_f32", "v_fmac_f32",
+    "v_fmac_legacy_f32", "v_mad_f32",    "v_madak_f32",  "v_madmk_f32",      "v_mad_legacy_f32",
+    "v_fma_f32",     "v_fmaak_f32",      "v_fmamk_f32",  "v_fma_legacy_f32", "v_add_f32",
+    "v_sub_f32",     "v_subrev_f32",     "v_min_f32",    "v_max_f32",
+};
+
+bool rcp_named(std::span<const std::string_view> names, std::string_view name) {
+  return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+}  // namespace
+
+u32 rcp_rounded_bits(u32 a, u32 r) noexcept {
+  const u32 e = a >> 23 & 0xFF;
+  if (e < 1 || e > kRcpExpMax) return r;
+  const u32 ma = (a & 0x7F'FFFF) | 0x80'0000;
+  const auto d = static_cast<i32>(ma * ((r & 0x7F'FFFF) | 0x80'0000));
+  const f32 inv = std::bit_cast<f32>(r & 0x7FFF'FFFF) * std::bit_cast<f32>(a & 0x7F80'0000) *
+                  std::bit_cast<f32>(u32{0x3400'0000});
+  const auto off = static_cast<i32>(std::nearbyint(static_cast<f32>(d) * inv));
+  const u32 rb = r - static_cast<u32>(off);
+  const auto d2 = static_cast<i32>((ma * ((rb & 0x7F'FFFF) | 0x80'0000)) << 1);
+  const auto t = static_cast<i32>(ma);
+  return rb - u32{d2 > t} + u32{d2 < -t};
+}
+
+// Whether a rounding to a whole number (kRcpQuantizers) reads the reciprocal `inst` writes
+// after at most kRcpQuantDepth float multiplies or adds (kRcpCarriers); moves, selects and
+// phis count none. Only there is a quotient one ULP off a whole step off (the title's
+// `ceil(w * rcp(w / 2))`); elsewhere it stays one ULP, which is not worth rcp_rounded's cost
+// in every shader.
+// shortcut: not followed, so left one ULP off where the host is: float compares
+// (`x * rcp(y) >= k` steps as `ceil` does), two carriers or more before the rounding, a clamp
+// (`v_med3_f32`) before it, the reciprocal as `v_mac`/`v_fmac`'s accumulator, and a select
+// with a modifier on either input.
+bool Lower::rcp_quantized(const ir::Inst& inst) const {
+  const ir::Program& p = x_.p;
+  std::map<ir::Value, u32> best;
+  std::vector<std::pair<ir::Value, u32>> work;
+  for (const auto& [reg, val] : inst.writes)
+    if (reg.is_v()) work.emplace_back(val, 0);
+  while (!work.empty()) {
+    const auto [val, depth] = work.back();
+    work.pop_back();
+    if (const auto at = best.find(val); at != best.end() && at->second <= depth) continue;
+    best.insert_or_assign(val, depth);
+    if (const auto phis = readers_.phis.find(val); phis != readers_.phis.end())
+      for (const ir::Value phi : phis->second) work.emplace_back(phi, depth);
+    const auto uses = readers_.insts.find(val);
+    if (uses == readers_.insts.end()) continue;
+    for (const auto& [b, i] : uses->second) {
+      const ir::Inst& u = p.blocks[b].insts[i];
+      const std::vector<ir::Reg> operands = ir::operand_reads(p, u);
+      std::vector<ir::Reg> regs;
+      for (const auto& [reg, v] : u.reads)
+        if (v == val && std::find(operands.begin(), operands.end(), reg) != operands.end()) regs.push_back(reg);
+      if (regs.empty()) continue;
+      const std::string_view name = u.name();
+      if (rcp_named(kRcpQuantizers, name)) return true;
+      u32 next = 0;
+      if (is_type_neutral_passthrough(u, regs))
+        next = depth;
+      else if (rcp_named(kRcpCarriers, name) && depth < kRcpQuantDepth)
+        next = depth + 1;
+      else
+        continue;
+      for (const auto& [wr, w] : u.writes)
+        if (wr.is_v() || wr.is_s()) work.emplace_back(w, next);
+    }
+  }
+  return false;
+}
+
+// `r`, the host's quotient `1 / a` (within a few ULP), moved to the reciprocal rounded to
+// nearest. With `a = ma * 2^i` and `r = mr * 2^j` (24-bit mantissas, the hidden bit set),
+// `ma * mr` is near 2^46 or 2^47, both multiples of 2^32, so its low 32 bits taken as signed
+// are `d`, the product's distance from that power of two, exactly. One ULP of `r` moves `d`
+// by `ma`, so `d / ma` (taken as `d` times `r` scaled to `1 / ma`, powers of two only)
+// estimates how many ULPs `r` is off; `r` steps back by that, rounded, and one check then
+// takes the last step: `r` is the rounded reciprocal where `|2d| < ma` (never equal: `1 / a`
+// is not a midpoint). `a` outside exponents 1..=kRcpExpMax keeps the quotient as it is
+// (rcp_rounded_bits is the same on the CPU).
+V Lower::rcp_rounded(V a, V r) {
+  const usize c = cur_;
+  const auto k = [&](u32 v) { return s_.m.i32_const(v); };
+  const V ab = as_int(a);
+  const V r0 = as_int(r);
+  const V frac = k(0x7F'FFFF), hidden = k(0x80'0000);
+  const V zero = k(0), one = k(1), k23 = k(23), k255 = k(255);
+  V ma = s_.m.bin(c, Bin::And, ab, frac);
+  ma = s_.m.bin(c, Bin::Or, ma, hidden);
+  V e = s_.m.bin(c, Bin::LShr, ab, k23);
+  e = s_.m.bin(c, Bin::And, e, k255);
+  const V e1 = s_.m.bin(c, Bin::Sub, e, one);
+  const V top = k(kRcpExpMax - 1);
+  const V normal = s_.m.cmp(c, bitcode::pred::kIule, e1, top);
+  V mr = s_.m.bin(c, Bin::And, r0, frac);
+  mr = s_.m.bin(c, Bin::Or, mr, hidden);
+  V d = s_.m.bin(c, Bin::Mul, ma, mr);
+  // `1 / ma` = |r| * 2^(e - 127) * 2^-23; `a`'s exponent bits as a float are 2^(e - 127)
+  const V abs = k(0x7FFF'FFFF), exp = k(0x7F80'0000);
+  V inv = s_.m.bin(c, Bin::And, r0, abs);
+  inv = as_float(inv);
+  V scale = s_.m.bin(c, Bin::And, ab, exp);
+  scale = as_float(scale);
+  inv = s_.m.bin(c, Bin::Mul, inv, scale);
+  const V ulp = s_.m.f32_const(0x3400'0000);
+  inv = s_.m.bin(c, Bin::Mul, inv, ulp);
+  const V df = s_.m.cast(c, Cast::SiToFp, d, s_.t.f32);
+  V off = s_.m.bin(c, Bin::Mul, df, inv);
+  off = unary(26, off);
+  off = s_.m.cast(c, Cast::FpToSi, off, s_.t.i32);
+  V rb = s_.m.bin(c, Bin::Sub, r0, off);
+  mr = s_.m.bin(c, Bin::And, rb, frac);
+  mr = s_.m.bin(c, Bin::Or, mr, hidden);
+  d = s_.m.bin(c, Bin::Mul, ma, mr);
+  const V d2 = s_.m.bin(c, Bin::Shl, d, one);
+  const V nma = s_.m.bin(c, Bin::Sub, zero, ma);
+  const V high = s_.m.cmp(c, bitcode::pred::kSgt, d2, ma);
+  const V down = s_.m.select(c, high, one, zero);
+  rb = s_.m.bin(c, Bin::Sub, rb, down);
+  const V low = s_.m.cmp(c, bitcode::pred::kSlt, d2, nma);
+  const V up = s_.m.select(c, low, one, zero);
+  rb = s_.m.bin(c, Bin::Add, rb, up);
+  rb = s_.m.select(c, normal, rb, r0);
+  return as_float(rb);
 }
 
 }  // namespace larp::shader::emit::lower

@@ -214,6 +214,12 @@ inline constexpr u32 kUserGroupBase = 0x104;
 // by the pixel stage a pipeline without one gets in its variant
 // (`quad_mask_ps`). (`sites::kUserRtas` takes 0x105 to 0x108.)
 inline constexpr u32 kUserQuadMask = 0x109;
+// `RootType::Other` code of a user-data dword the host sets to 0 (upstream #2811). On NVIDIA, every other user-data
+// read of a graphics stage adds it to its row (lower `user_at`, `user_zero_for`), so the row is one the driver cannot
+// know when it compiles the program: NVIDIA drivers (seen on generations 20 to 50, drivers 566 to 621) return stale
+// values for some reads of root constants at a row the code names, in pixel programs of mesh-shader pipelines
+// (objects drawn black or flashing). The same rows read at an unknown row are always right.
+inline constexpr u32 kUserZero = 0x10a;
 
 // `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 namespace flags {

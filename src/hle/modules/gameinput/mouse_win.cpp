@@ -149,6 +149,8 @@ constexpr u64 MAP_HINT_MAX_AGE_US = 50'000;
 std::atomic<u32> g_drag_range_bits{0};
 /// `flight_mouse`.
 std::atomic<bool> g_flight_mouse{false};
+/// `wheel_radial_panels`.
+std::atomic<bool> g_wheel_radial_panels{false};
 /// F5: on-foot bindings in a vehicle's seat too.
 std::atomic<bool> g_force_on_foot{false};
 
@@ -188,6 +190,7 @@ void sync_atomics(const LiveStore& s) {
   g_keyboard_driving.store(c.keyboard_driving, std::memory_order_relaxed);
   g_live_enabled.store(c.enabled, std::memory_order_relaxed);
   g_flight_mouse.store(c.flight_mouse, std::memory_order_relaxed);
+  g_wheel_radial_panels.store(c.wheel_radial_panels, std::memory_order_relaxed);
   g_drag_range_bits.store(std::bit_cast<u32>(c.drag_range), std::memory_order_relaxed);
   g_lmb_melee.store(c.lmb_melee, std::memory_order_relaxed);
   g_ads_sens_bits.store(std::bit_cast<u32>(c.ads_sensitivity), std::memory_order_relaxed);
@@ -261,6 +264,7 @@ controls::Controls read_controls() {
   env.ads_sens = env_text(L"LARP_ADS_SENS");
   env.walk_scale = env_text(L"LARP_WALK_SCALE");
   env.flight_mouse = env_text(L"LARP_FLIGHT_MOUSE");
+  env.wheel_radial_panels = env_text(L"LARP_WHEEL_RADIAL_PANELS");
   env.stick_drag_range = env_text(L"LARP_STICK_DRAG_RANGE");
   controls::Controls c = controls::resolve(std::move(entries), env);
   const Bindings& b = c.keys;
@@ -269,6 +273,8 @@ controls::Controls read_controls() {
              std::format("mouse & keyboard extras on lmb_melee={} ads_sensitivity={} walk_keys={} walk_scale={}",
                          c.lmb_melee, c.ads_sensitivity, names_of(b.walk), c.walk_scale));
   }
+  if (c.wheel_radial_panels)
+    log_text(Level::Info, kModule, "mouse & keyboard: the wheel steps the radial wheel's panels (LB/RB) while it is open");
   if (b.flight.any() || !b.left_drag.empty() || !b.right_drag.empty()) {
     log_text(Level::Info, kModule,
              std::format("mouse & keyboard: puzzle drag / pilot-seat flight keys left_stick_drag={} "
@@ -612,6 +618,13 @@ bool any_bound_vk_held(std::span<const KeyState> keys, u32 mb, std::span<const u
 
 float effective_look_sensitivity(float base, float ads_mult, bool armed_aiming) noexcept {
   return armed_aiming ? std::max(base * ads_mult, 0.01f) : std::max(base, 0.01f);
+}
+
+u32 wheel_scroll_buttons(i32 wheel, bool wheel_open, bool radial_panels) noexcept {
+  const bool panels = wheel_open && radial_panels;
+  if (wheel > 0) return panels ? LEFT_SHOULDER : LEFT;
+  if (wheel < 0) return panels ? RIGHT_SHOULDER : RIGHT;
+  return 0;
 }
 
 void apply_lmb_melee(bool on_foot, bool wheel_open, u32 mb, bool enabled, std::optional<bool> unarmed,
@@ -1273,8 +1286,7 @@ PadState mnk_pad(std::span<const KeyState> keys) {
   u32 buttons = flying ? eval_flight_buttons(cfg, keys, mb, direct_active)
                        : eval_buttons(cfg, keys, mb, driving, cinematic, direct_active);
   const i32 wheel = g_wheel_accum.exchange(0, std::memory_order_relaxed);
-  if (wheel > 0) buttons |= LEFT;
-  else if (wheel < 0) buttons |= RIGHT;
+  buttons |= detail::wheel_scroll_buttons(wheel, wheel_open, g_wheel_radial_panels.load(std::memory_order_relaxed));
   // Triggers: a mouse-button bind is read from the mouse buttons; the hard
   // left / right button claims stand only while that trigger is not itself
   // bound to a mouse button and, in the pilot's seat, while no flight binding

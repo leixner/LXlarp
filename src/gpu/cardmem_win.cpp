@@ -7,6 +7,7 @@
 
 #include "env_win.h"
 #include "larp/core/log.h"
+#include "larp/core/switch.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/mips.h"
 #include "larp/gpu/texheap.h"
@@ -129,9 +130,7 @@ bool may_place(u64 bytes) {
 bool share_pool() {
   static const std::optional<bool> asked = [] {
     const std::optional<std::string> v = env::var(L"LARP_ALIAS_SHARE");
-    if (v && *v == "1") return std::optional<bool>(true);
-    if (v && *v == "0") return std::optional<bool>(false);
-    return std::optional<bool>();
+    return detail::parse_alias_share(v ? std::optional<std::string_view>(*v) : std::nullopt);
   }();
   if (asked) return *asked;
   // By the first figures there are, and then for the run: the budget moves
@@ -148,6 +147,13 @@ bool share_pool() {
 void add(usize what, u64 n) noexcept { g_count[what].fetch_add(n, std::memory_order_relaxed); }
 
 namespace detail {
+
+std::optional<bool> parse_alias_share(std::optional<std::string_view> value) {
+  static constexpr std::string_view kWords[] = {"1", "true", "on", "yes", "0", "false", "off", "no"};
+  const std::optional<std::string_view> word = switches::word_in("LARP_ALIAS_SHARE", value, kWords);
+  if (!word) return std::nullopt;
+  return *word == "1" || *word == "true" || *word == "on" || *word == "yes";
+}
 
 std::string line_text(const std::optional<Figures>& figures, const hostmem::Account& a, u64 kept,
                       const std::optional<std::array<u64, 3>>& blocks, const std::array<u64, kCounts>& c) {

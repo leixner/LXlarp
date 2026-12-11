@@ -19,6 +19,7 @@
 #include "larp/hle/modules/display.h"
 #include "larp/hle/modules/lifecycle.h"
 #include "larp/hle/modules/storage.h"
+#include "larp/hle/modules/xasync.h"
 #include "larp/hle/modules/xgame.h"
 #include "larp/hle/modules/xgameruntime.h"
 #include "larp/hle/modules/xgamesave.h"
@@ -109,6 +110,9 @@ TEST(xsystem_device_type_and_names_for_both_consoles) {
   CHECK(xsystem::RegQueryValueExW(key, L"ConsoleMode", nullptr, &kind, nullptr, &size) == 0);
   CHECK(kind == 4);
   CHECK(size == 4);
+  // A reserved argument that is not null is refused (upstream #5712).
+  u32 reserved = 0;
+  CHECK(xsystem::RegQueryValueExW(key, L"ConsoleMode", &reserved, nullptr, nullptr, nullptr) == 87);
 
   using Analytics = xsystem::AnalyticsInfo*(const Object*, xsystem::AnalyticsInfo*);
   const auto analytics = slot<Analytics>(xsystem::analytics_object, 3);
@@ -119,6 +123,8 @@ TEST(xsystem_device_type_and_names_for_both_consoles) {
   CHECK(kind == 4);
   xsystem::AnalyticsInfo info;
   std::memset(&info, 0xff, sizeof info);
+  // No buffer: none back (upstream #5635).
+  CHECK(analytics(&xsystem::analytics_object, nullptr) == nullptr);
   CHECK(analytics(&xsystem::analytics_object, &info) == &info);
   CHECK(text_of(info.family) == "Xbox");
   CHECK(text_of(info.form) == "Xbox Series S");
@@ -176,6 +182,15 @@ TEST(xgame_title_features_and_relaunch_arguments) {
         (Args{L"run", L"--console", L"s", L"G:\\b.exe", L"--", L"-x", L"-y"}));
   CHECK(xgame::detail::relaunch_args(ours, L"C:\\game\\a.exe", "", "   ") ==
         (Args{L"run", L"--console", L"s", L"C:\\game\\a.exe"}));
+  // Quoted, escaped and empty title arguments survive (upstream #5632).
+  const Args old = {L"run", L"C:\\Games\\old.exe", L"--execute", L"--", L"old title argument"};
+  CHECK(xgame::detail::relaunch_args(old, L"C:\\Games\\old.exe", "C:\\Games\\new.exe",
+                                     R"(--world "saved games" --note "say \"hi\"" "")") ==
+        (Args{L"run", L"C:\\Games\\new.exe", L"--execute", L"--", L"--world", L"saved games", L"--note",
+              L"say \"hi\"", L""}));
+  // Backslashes: 2n before a quote are n, 2n+1 are n and a quote, others are kept.
+  CHECK(xgame::detail::relaunch_args({}, L"", "", R"(a\\b "c\\\\" d\\\"e)") ==
+        (Args{L"--", L"a\\\\b", L"c\\\\", L"d\\\"e"}));
 }
 
 TEST(lifecycle_window_fit_and_module) {
@@ -509,6 +524,31 @@ TEST(xstore_license_and_ownership_defaults) {
   CHECK(license.trial_seconds_remaining == 0);
   CHECK(license.trial_unique_id[0] == 0);
   CHECK(license.expiration == 0);
+  // Upstream #5480: what the title is given has its padding zeroed.
+  {
+    const std::vector<u8> raw = hle::xasync::bytes(license);
+    CHECK(raw.size() == 104);
+    CHECK(raw[22] == 0 && raw[23] == 0 && raw[92] == 0 && raw[93] == 0 && raw[94] == 0 && raw[95] == 0);
+    CHECK(raw[18] == 1 && raw[19] == 0 && raw[20] == 0 && raw[21] == 0);
+    xstore::GameLicense back{};
+    std::memcpy(&back, raw.data(), raw.size());
+    CHECK(text_of(back.sku_store_id) == "9NTESTSTORE1/0010" && back.is_active && back.expiration == 0);
+  }
+  // And through the title's calls: QueryGameLicenseAsync (0xe0) then its result (0xe8), into a licence whose pads
+  // hold a sentinel first.
+  {
+    using Async = Hresult(const Object*, const void*, hle::xasync::AsyncBlock*);
+    using Result = Hresult(const Object*, hle::xasync::AsyncBlock*, xstore::GameLicense*);
+    hle::xasync::AsyncBlock block{};
+    CHECK(slot<Async>(xstore::object, 28)(&xstore::object, nullptr, &block) == 0);
+    xstore::GameLicense out{};
+    std::memset(out.pad0, 0xAB, sizeof out.pad0);
+    std::memset(out.pad1, 0xAB, sizeof out.pad1);
+    CHECK(slot<Result>(xstore::object, 29)(&xstore::object, &block, &out) == 0);
+    CHECK(out.is_active && !out.is_trial && text_of(out.sku_store_id) == "9NTESTSTORE1/0010");
+    CHECK(out.pad0[0] == 0 && out.pad0[1] == 0 && out.pad1[0] == 0 && out.pad1[1] == 0 && out.pad1[2] == 0 &&
+          out.pad1[3] == 0);
+  }
 
   const Object* self = &xstore::object;
   const auto valid = slot<bool(const Object*, const void*)>(xstore::object, 22);

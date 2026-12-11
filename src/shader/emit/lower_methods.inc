@@ -50,6 +50,8 @@
   V binary(u32 op, V a, V b);  // 4996
   V max_min(bool max, V a, V b);  // 5010
   V fmad(V a, V b, V c);  // 5026
+  bool rcp_quantized(const ir::Inst& inst) const;  // #3251
+  V rcp_rounded(V a, V r);  // #3251
   V f16_narrow(V f);  // 5046
   V f16_bits(V f, bool rtz);  // 5056
   V bfe(V a, V off, V width, bool signed_);  // 5132

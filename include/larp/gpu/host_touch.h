@@ -67,6 +67,10 @@ struct Touch {
   std::unordered_set<usize> fills;
   // The value of its host queue's fence signalled last before its lists.
   u64 from = 0;
+  // Whether a list read or wrote the host ray-tracing structures or the positions' pool (HostList::note_rt_read,
+  // note_rt_write).
+  bool rt_read = false;
+  bool rt_write = false;
 
   // Of the lists `runs` of a submission, with the copies its compare reads `card` (its plan's ranges' copies, by
   // pointer; none without a plan) and what its own work did, `noted`; `from`, its host queue's fence value

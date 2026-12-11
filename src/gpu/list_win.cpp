@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <unordered_set>
+#include <utility>
 
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
@@ -826,6 +828,7 @@ Hresult close(This self) {
 
 Hresult reset(This self, This allocator, This pipeline) {
   if (allocator == nullptr) return object::kInvalidArg;
+  recording_priority();
   LARP_ZONE("list: reset");
   if (const auto f = hooks().dlssfg_discard_recording) f(self);
   // Every submission of the list has run (submissions are waited for).
@@ -2268,6 +2271,60 @@ void install() noexcept {
   h.list_tables_done = &tables_done;
   h.list_recycle = &recycle;
   queue::set_queue_hooks(h);
+}
+
+namespace {
+// LARP_OPT_RECORD_PRIORITY=ab: whether the recording threads run raised until the next frame-rate line.
+std::atomic<bool> g_record_priority_phase{true};
+
+bool record_priority_wanted() {
+  switch (perf_flags::opt_record_priority()) {
+    case 0: return false;
+    case 1: return true;
+    default: return g_record_priority_phase.load(std::memory_order_relaxed);
+  }
+}
+}  // namespace
+
+void recording_priority() {
+  if (perf_flags::opt_record_priority() == 0) return;
+  const bool want = record_priority_wanted();
+  // Not looked at yet.
+  constexpr int kUnseen = INT_MIN;
+  // At HIGHEST or above already, or its priority unreadable: left as it is for the run.
+  constexpr int kLeft = INT_MAX;
+  // kUnseen, kLeft, or the priority the thread had when it was raised.
+  thread_local int raised_from = kUnseen;
+  // Whether this thread was named in the log yet.
+  thread_local bool named = false;
+  const int was = raised_from;
+  if (was == kLeft || (!want && was == kUnseen)) return;
+  const HANDLE thread = GetCurrentThread();
+  if (want && was == kUnseen) {
+    // THREAD_PRIORITY_ERROR_RETURN is INT_MAX: left alone.
+    const int now = GetThreadPriority(thread);
+    const bool raised = now < THREAD_PRIORITY_HIGHEST && SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST) != 0;
+    raised_from = raised ? now : kLeft;
+    // Once a thread: which threads these are, for a trace of the scheduler beside the log.
+    if (!std::exchange(named, true)) {
+      log_text(Level::Info, "larp_gpu::list",
+               std::format("recording threads: a thread that records the title's lists {} thread={} priority={}",
+                           raised ? "raised to HIGHEST" : "left as it is", GetCurrentThreadId(), now));
+    }
+  } else if (!want && was != kUnseen && SetThreadPriority(thread, was) != 0) {
+    raised_from = kUnseen;
+  }
+}
+
+void record_priority_line() {
+  if (perf_flags::record_priority_if_read() != 2) return;
+  bool was = g_record_priority_phase.load(std::memory_order_relaxed);
+  while (!g_record_priority_phase.compare_exchange_weak(was, !was, std::memory_order_relaxed)) {
+  }
+  log_text(Level::Info, "larp_gpu::list",
+           std::format("recording threads (LARP_OPT_RECORD_PRIORITY=ab): {} over the frames of the line above, {} from "
+                       "now",
+                       was ? "raised" : "as the title made them", was ? "as the title made them" : "raised"));
 }
 
 namespace detail {

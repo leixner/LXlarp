@@ -62,6 +62,22 @@ using by_hash::rules_for;
 void set_host_max_wave(u32 lanes) noexcept;
 // Whether lowering uses the forms for an adapter limited to 32 lanes.
 [[nodiscard]] bool host_uses_wave32() noexcept;
+// Whether the host GPU is NVIDIA's: its graphics stages add the host's zero to their user-data rows
+// (shader::kUserZero says why).
+void set_host_nvidia(bool nvidia) noexcept;
+[[nodiscard]] bool host_nvidia() noexcept;
+// Whether a program of `stage` adds the host's zero to its user-data rows on a host that is NVIDIA's (`nvidia`) or
+// not: on NVIDIA, in the stages of a graphics pipeline; compute programs and other GPUs read their rows as before.
+[[nodiscard]] constexpr bool user_zero_for(bool nvidia, HwStage stage) noexcept { return nvidia && stage != HwStage::Cs; }
+namespace detail {
+// For tests on this thread: whether user-data rows add the host's zero whatever the host and stage
+// (`test_user_zero`), or whether the host is NVIDIA's whatever set_host_nvidia said (`test_host_nvidia`; the stage
+// still decides).
+extern thread_local std::optional<bool> test_user_zero;
+extern thread_local std::optional<bool> test_host_nvidia;
+// Whether a program of `stage` adds the host's zero to its rows, on this host (or as the test overrides say).
+[[nodiscard]] bool user_zero_wanted(HwStage stage) noexcept;
+}  // namespace detail
 
 namespace detail {
 extern thread_local bool lane_pairs;

@@ -45,6 +45,8 @@ void fixed_text(u8 (&out)[64], std::string_view s) noexcept {
 // A struct this large comes back through the caller's buffer, whose address
 // is also the return value.
 AnalyticsInfo* analytics_info(const Object*, AnalyticsInfo* out) {
+  // No buffer: nothing to fill, and the caller is told so (upstream #5635).
+  if (out == nullptr) return nullptr;
   AnalyticsInfo info{};
   info.os = kOs;
   info.hosting_os = kOs;
@@ -144,6 +146,8 @@ u32 RegQueryValueExW(void* key, const wchar_t* name, u32* reserved, u32* kind, u
     return LARP_HLE_HOST("advapi32.dll", "RegQueryValueExW", u32(void*, const wchar_t*, u32*, u32*, u8*, u32*))(
         key, name, reserved, kind, data, size);
   }
+  // The reserved argument must be null, as Windows has it (upstream #5712).
+  if (reserved != nullptr) return kInvalidParameter;
   if (!is(name, kValue)) return kFileNotFound;
   if (data != nullptr && size == nullptr) return kInvalidParameter;
   if (kind != nullptr) *kind = kDword;

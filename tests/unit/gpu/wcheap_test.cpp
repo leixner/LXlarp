@@ -3,8 +3,10 @@
 // back). The refdiff mode gpu-wcheap runs these against the Rust's lines.
 #include "larp/gpu/wcheap.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "check.h"
@@ -106,6 +108,10 @@ wc::WcheapCalls stand_ins() {
   c.released_borrowed = &none_at;
   c.lock_opened = [](const bo::Object&) { g_seen.push_back("lock_opened"); };
   c.lock_closing = &lock_closing;
+  c.lock_closing_left = [](const bo::Object& object) {
+    g_seen.push_back("lock_closing_left");
+    return bo::lock_closing_left(object);
+  };
   c.closed = &closed;
   c.register_object = &register_object;
   c.let_go_object = [](const bo::ObjectRef&) { g_seen.push_back("let_go_object"); };
@@ -182,6 +188,95 @@ TEST(gpu_wcheap) {
   CK(wc::registering(at, 0x1000).kind == gpu::shadow::Registered::Kind::Taken);
   wc::create_ended(false);
   CK(!g_taken.contains(at));
+
+  wc::detail::reset_for_tests();
+  wc::set_wcheap_calls(saved);
+}
+
+// Upstream #5591: write locks are balanced when the lock has no resource and when its object left the class.
+TEST(gpu_wcheap_unlocks_balance_open_locks) {
+  const wc::WcheapCalls saved = wc::wcheap_calls();
+  wc::set_wcheap_calls(stand_ins());
+  wc::detail::reset_for_tests();
+  g_seen.clear();
+  g_object = nullptr;
+
+  // A write lock without a resource: its open entry is closed by its unlock, so a later lock at the pointer makes
+  // its range final.
+  const usize plain = kWc + 0x6000;
+  const wc::Resource buf{4, 0x1, plain, 0x1000};
+  wc::locked(wc::Lock{plain, 0x100, 2, std::nullopt});
+  CK(wc::detail::open_locks().size() == 1);
+  wc::unlocking(wc::Lock{plain, 0x100, 2, std::nullopt});
+  CK(wc::detail::open_locks().empty());
+  wc::locked(wc::Lock{plain, 0x100, 2, buf});
+  // An unlock whose end passes the address space closes nothing.
+  wc::unlocking(wc::Lock{plain, ~usize{0}, 2, buf});
+  CK(wc::detail::open_locks().size() == 1);
+  g_seen.clear();
+  wc::unlocking(wc::Lock{plain, 0x100, 2, buf});
+  CK(wc::detail::open_locks().empty() && !g_seen.empty() && g_seen.back() == "make an unlock");
+
+  // An object that left the class while a write lock was open: the unlock balances its count and nothing else.
+  g_object = std::make_shared<bo::Object>(plain, 0x1000, 1, 4, bo::Heap::WcHeap, true, false);
+  bo::lock_opened(*g_object);
+  g_object->leave(bo::Leave::ReadLock);
+  CK(!g_object->in_class() && g_object->lock_open());
+  g_seen.clear();
+  wc::unlocking(wc::Lock{plain, 0x100, 2, buf});
+  CK(!g_object->lock_open());
+  CK(g_seen.size() == 1 && g_seen[0] == "lock_closing_left");
+  // None open: nothing balanced.
+  CK(!bo::lock_closing_left(*g_object));
+  // A lock opened after it left (it is an ordinary lock of the heap now) is still made final.
+  g_seen.clear();
+  wc::locked(wc::Lock{plain, 0x100, 2, buf});
+  wc::unlocking(wc::Lock{plain, 0x100, 2, buf});
+  CK(wc::detail::open_locks().empty() && !g_seen.empty() && g_seen.back() == "make an unlock");
+  g_object = nullptr;
+
+  wc::detail::reset_for_tests();
+  wc::set_wcheap_calls(saved);
+}
+
+// Upstream #5466: a read lock's unlock leaves a write lock open at the same pointer as it was, and the write lock's
+// own unlock still makes its range final.
+TEST(gpu_wcheap_read_unlocks_leave_open_write_locks) {
+  const wc::WcheapCalls saved = wc::wcheap_calls();
+  wc::set_wcheap_calls(stand_ins());
+  wc::detail::reset_for_tests();
+  g_seen.clear();
+  g_object = nullptr;
+
+  const usize at = kWc + 0x8000;
+  const wc::Resource buf{4, 0x1, at, 0x1000};
+  const wc::Lock write{at, 0x100, 2, buf};
+  const wc::Lock read{at, 0x100, 1, buf};
+  // Alone: a read lock opens nothing and its unlock makes nothing final.
+  wc::locked(read);
+  CK(wc::detail::open_locks().empty());
+  wc::unlocking(read);
+  CK(wc::detail::open_locks().empty() && g_seen.empty());
+  // Over an open write lock: the count stays one.
+  wc::locked(write);
+  wc::locked(read);
+  wc::unlocking(read);
+  const auto open = wc::detail::open_locks();
+  CK(open.size() == 1 && std::get<0>(open[0]) == at && std::get<2>(open[0]) == 1);
+  CK(std::find(g_seen.begin(), g_seen.end(), "make an unlock") == g_seen.end());
+  // The write lock's unlock closes it and makes its range final.
+  wc::unlocking(write);
+  CK(wc::detail::open_locks().empty() && !g_seen.empty() && g_seen.back() == "make an unlock");
+  // Nested write locks stay balanced across a read unlock between them.
+  g_seen.clear();
+  wc::locked(write);
+  wc::locked(write);
+  wc::unlocking(read);
+  wc::unlocking(write);
+  CK(wc::detail::open_locks().size() == 1 && std::get<2>(wc::detail::open_locks()[0]) == 1);
+  CK(std::find(g_seen.begin(), g_seen.end(), "make an unlock") == g_seen.end());
+  wc::unlocking(write);
+  CK(wc::detail::open_locks().empty() && g_seen.back() == "make an unlock");
 
   wc::detail::reset_for_tests();
   wc::set_wcheap_calls(saved);

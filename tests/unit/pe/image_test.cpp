@@ -177,3 +177,15 @@ TEST(pe_section_extent_past_image_is_rejected) {
   REQUIRE(!r.has_value());
   CHECK(r.error().code == Errc::Malformed);
 }
+
+// Upstream #5684: a nonzero VirtualSize below SizeOfRawData leaves the raw padding unmapped.
+TEST(pe_nonzero_virtual_size_excludes_raw_padding_from_rva_mapping) {
+  Arena a;
+  auto d = pe_with_tls_callback(0);
+  put<u32>(d, kSectionHeader + 8, 0x100);  // VirtualSize below the 0x200 raw bytes
+  put<u64>(d, kTlsDirectory, 0);
+  const auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->rva_to_file_offset(0x10ff) == std::optional<u32>(0x2ff));
+  CHECK(!r->rva_to_file_offset(0x1100).has_value());
+}

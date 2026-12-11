@@ -45,6 +45,7 @@ WcheapCalls real_calls() noexcept {
   c.leave = [](const bufobj::Object& object, bufobj::Leave why) { object.leave(why); };
   c.lock_opened = [](const bufobj::Object& object) { bufobj::lock_opened(object); };
   c.lock_closing = [](const bufobj::Object& object) { return bufobj::lock_closing(object); };
+  c.lock_closing_left = [](const bufobj::Object& object) { return bufobj::lock_closing_left(object); };
   c.closed = [](const bufobj::Object& object, bufobj::Closed how) { bufobj::closed(object, how); };
   c.register_object = [](const bufobj::ObjectRef& object) { shadow::register_object(object); };
   c.let_go_object = [](const bufobj::ObjectRef& object) { shadow::let_go_object(object); };
@@ -95,6 +96,7 @@ WcheapCalls filled(const WcheapCalls& in) noexcept {
   LARP_WCHEAP_FILL(leave)
   LARP_WCHEAP_FILL(lock_opened)
   LARP_WCHEAP_FILL(lock_closing)
+  LARP_WCHEAP_FILL(lock_closing_left)
   LARP_WCHEAP_FILL(closed)
   LARP_WCHEAP_FILL(register_object)
   LARP_WCHEAP_FILL(let_go_object)
@@ -197,10 +199,16 @@ bool is_taken(const Resource& resource) {
 
 // The buffer object of the class that `lock` is on: the object at the lock's
 // resource's memory, else the one holding its pointer.
-bufobj::ObjectRef lock_object(const Lock& lock) {
+// The buffer object `lock` is on, in the class or not.
+bufobj::ObjectRef lock_object_any(const Lock& lock) {
   bufobj::ObjectRef object;
   if (lock.resource) object = C().at(lock.resource->memory);
   if (object == nullptr) object = C().holding(lock.ptr);
+  return object;
+}
+
+bufobj::ObjectRef lock_object(const Lock& lock) {
+  bufobj::ObjectRef object = lock_object_any(lock);
   if (object == nullptr || !object->in_class()) return nullptr;
   return object;
 }
@@ -453,19 +461,28 @@ void unlocking(const Lock& lock) {
       return;
     }
   }
+  // Read locks open nothing (locked returns early for them), so their
+  // unlock must not close a write lock open at the same pointer (upstream
+  // #5466).
+  if (lock.mode == 1) return;
   // A buffer object of the class: the whole object goes up from title
-  // memory, whether the lock's opening was seen or not.
-  if (lock.mode != 1) {
-    if (const bufobj::ObjectRef object = lock_object(lock)) {
+  // memory, whether the lock's opening was seen or not. One that left the
+  // class while the lock was open has its open count balanced, so its
+  // lock_open does not stay true (upstream #5591).
+  if (const bufobj::ObjectRef object = lock_object_any(lock)) {
+    if (object->in_class()) {
       C().lock_closing(*object);
       const bufobj::Closed how = C().object_written(object);
       C().closed(*object, how);
       return;
     }
+    if (C().lock_closing_left(*object)) return;
   }
-  if (!lock.resource) return;
-  const Resource resource = *lock.resource;
+  if (lock.size > ~usize{0} - lock.ptr) return;
   if (!C().meets_wc_heap(lock.ptr, lock.size)) return;
+  // The open entry is balanced before a resource is needed: locked notes one
+  // without a resource too, and one left would keep later locks at the
+  // pointer from making anything final (upstream #5591).
   std::optional<bool> seen;
   {
     const std::lock_guard guard(g_open_lock);
@@ -476,9 +493,11 @@ void unlocking(const Lock& lock) {
       seen = last;
     }
   }
+  if (!lock.resource) return;
+  const Resource resource = *lock.resource;
   // A taken buffer: no final range; the whole buffer goes up from title
   // memory to its copy ahead of the next submission.
-  if (seen && lock.mode != 1 && is_taken(resource)) {
+  if (seen && is_taken(resource)) {
     (void)C().taken_written(static_cast<u64>(resource.memory));
     return;
   }

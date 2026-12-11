@@ -92,7 +92,7 @@ constexpr std::string_view kSettings =
     "some_future_key = 3\n";
 
 constexpr std::string_view kRecommended =
-    "LarpCity Neo - recommended settings for this PC\r\n"
+    "LXlarp++ - recommended settings for this PC\r\n"
     "Written anew at each start by the system check. Nothing here is applied by itself:\r\n"
     "copy the lines you want. A value you set yourself is never changed.\r\n\r\n"
     "System check\r\n"

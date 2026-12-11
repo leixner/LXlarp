@@ -198,6 +198,19 @@ std::optional<std::pair<u32, u32>> span_chunks(u64 width, u64 chunk, u64 at, u64
 std::shared_ptr<Sparse> Sparse::make(u64 size, u64 chunk, u32 state, Class c) {
   if (!host_present()) return nullptr;
   if (tier() < tier_of(c) || chunk == 0 || chunk % kTile != 0) return nullptr;
+  // Streamed geometry on a card with at least 14 GiB of its own: whole in
+  // VRAM (the caller commits a DEFAULT buffer), not tile-mapped.
+  if (c == Class::Geometry) {
+    const u64 vram = g_calls.adapter_memory ? g_calls.adapter_memory() : 0;
+    if (geometry_whole_fits(vram)) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        say(false, std::format("streamed geometry: buffers committed whole in VRAM, not tile-mapped (dedicated VRAM "
+                               ">= 14 GiB) vram_mb={}",
+                               vram >> 20));
+      return nullptr;
+    }
+  }
   const std::optional<u64> width = round_up_to_chunk(size, chunk);
   if (!width) return nullptr;
   if (*width / chunk > u64{std::numeric_limits<u32>::max()}) return nullptr;
