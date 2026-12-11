@@ -245,6 +245,8 @@ std::vector<std::pair<u64, std::string>> versions(Library library, u64 create_de
   return out;
 }
 
+std::optional<std::string> fg_version_wanted() { return env::var(L"LARP_FSR_FG_VERSION"); }
+
 std::optional<std::string> provider(Library library, Context* context) {
   const Api* const a = api(library);
   if (a == nullptr) return std::nullopt;

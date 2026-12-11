@@ -2,6 +2,7 @@
 // generated (configuration, preparation and generation naming one frame number; DittoSR's first preparation) and
 // destroyed with its last copy, on stand-in runtime entry points; the calls table and ffx's api put back.
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,7 @@ TEST(fsrfg_context_made_generates_numbered_frames_and_is_destroyed_with_its_last
     return *context == kHandle ? std::optional<std::string>("FSR 4.0.2") : std::nullopt;
   };
   c.log = t_log;
+  c.fg_version = []() -> std::optional<std::string> { return std::nullopt; };
   fg::set_fsrfg_calls(c);
   g_calls.clear();
   g_lines.clear();
@@ -140,5 +142,124 @@ TEST(fsrfg_context_made_generates_numbered_frames_and_is_destroyed_with_its_last
   c.backend = []() -> std::optional<fx::BackendDx12> { return std::nullopt; };
   fg::set_fsrfg_calls(c);
   CK(fg::Context::make(fx::Library::Amd, {1, 1}, 28, {1, 1}, 0).error() == "no host device");
+  fg::set_fsrfg_calls(before);
+}
+
+// Upstream #5617: LARP_FSR_FG_VERSION picks the newest offered AMD provider that is it or starts with it and a dot.
+TEST(fsrfg_version_override_picks_the_newest_matching_amd_provider) {
+  const fg::FsrfgCalls before = fg::fsrfg_calls();
+  fg::FsrfgCalls c;
+  c.log = t_log;
+  fg::set_fsrfg_calls(c);
+  g_lines.clear();
+  const fg::detail::Offered offered{{1, "2.3.4"}, {2, "3.1.4"}, {3, "3.1.6"}, {4, "4.0.1"}, {5, "4.1.2"}};
+  using P = fg::detail::Provider;
+  const auto pick = [&](fx::Library l, std::optional<std::string> req, const fg::detail::Offered& o) {
+    return fg::detail::resolve_version_override(l, req, o);
+  };
+  CK(pick(fx::Library::Amd, "3.1", offered) == std::optional<P>(P{3, "3.1.6"}));
+  CK(pick(fx::Library::Amd, "4", offered) == std::optional<P>(P{5, "4.1.2"}));
+  CK(pick(fx::Library::Amd, " 4.0.1 ", offered) == std::optional<P>(P{4, "4.0.1"}));
+  // "3.1" is not "3.10.0"; nothing offered is 9.9.
+  CK(!pick(fx::Library::Amd, "3.1", {{9, "3.10.0"}}).has_value());
+  CK(!pick(fx::Library::Amd, "9.9", offered).has_value());
+  // DittoSR ignores it; blank asks for nothing.
+  CK(!pick(fx::Library::Ditto, "3.1", offered).has_value());
+  CK(!pick(fx::Library::Amd, "  ", offered).has_value());
+  CK(g_lines.size() == 5);
+  CK(g_lines[0].starts_with("1 frame generation: LARP_FSR_FG_VERSION selected a provider requested=3.1 selected=3.1.6"));
+  CK(g_lines[4] == "2 frame generation: LARP_FSR_FG_VERSION matched no offered provider, using the runtime's default "
+                   "requested=9.9 offered=2.3.4, 3.1.4, 3.1.6, 4.0.1, 4.1.2");
+  CK(fg::detail::version_tuple("10.2b.x") == (std::vector<u32>{10, 2, 0}));
+  CK(fg::detail::version_matches("FSR", "fsr.1") && !fg::detail::version_matches("", "3"));
+  fg::set_fsrfg_calls(before);
+}
+
+TEST(fsrfg_create_falls_back_from_the_default_to_older_providers_in_order) {
+  const fg::FsrfgCalls before = fg::fsrfg_calls();
+  fg::FsrfgCalls c;
+  c.log = t_log;
+  fg::set_fsrfg_calls(c);
+  const fg::detail::Offered offered{{10, "2.3.4"}, {30, "4.0.1"}, {20, "3.1.6"}};
+  std::vector<std::optional<u64>> tried;
+  int asked = 0;
+  const auto offered_of = [&]() -> const fg::detail::Offered& {
+    ++asked;
+    return offered;
+  };
+  const auto made = fg::detail::create_with_fallback(
+      fx::Library::Amd, std::nullopt, offered_of, [&](std::optional<u64> ov) -> std::expected<std::string, std::string> {
+        tried.push_back(ov);
+        if (!ov) return std::unexpected(std::string("FidelityFX 6"));
+        if (*ov == 20) return std::string("ctx-3.1.6");
+        return std::unexpected(std::string("unexpected"));
+      });
+  CK(made == std::expected<std::string, std::string>(std::string("ctx-3.1.6")));
+  CK(tried == (std::vector<std::optional<u64>>{std::nullopt, 20}));
+  CK(asked == 1);
+  // A pinned provider that fails is retried unpinned, once; DittoSR is tried as it is.
+  tried.clear();
+  const auto pinned = fg::detail::create_with_fallback(
+      fx::Library::Amd, std::optional<fg::detail::Provider>(fg::detail::Provider{30, "4.0.1"}), offered_of,
+      [&](std::optional<u64> ov) -> std::expected<std::string, std::string> {
+        tried.push_back(ov);
+        if (!ov) return std::string("ctx-default");
+        return std::unexpected(std::string("FidelityFX 6"));
+      });
+  CK(pinned == std::expected<std::string, std::string>(std::string("ctx-default")));
+  CK(tried == (std::vector<std::optional<u64>>{30, std::nullopt}));
+  tried.clear();
+  const auto ditto = fg::detail::create_with_fallback(
+      fx::Library::Ditto, std::nullopt, offered_of, [&](std::optional<u64> ov) -> std::expected<std::string, std::string> {
+        tried.push_back(ov);
+        return std::unexpected(std::string("no"));
+      });
+  CK(!ditto.has_value() && tried == (std::vector<std::optional<u64>>{std::nullopt}) && asked == 1);
+  fg::set_fsrfg_calls(before);
+}
+
+namespace {
+std::vector<std::optional<u64>> g_overrides;
+// Makes a context only with provider 20 chained after the backend.
+u32 __cdecl t_create_old_only(fx::Context* context, fx::Header* header, const void*) {
+  std::optional<u64> ov;
+  for (fx::Header* p = header; p != nullptr; p = p->next) {
+    if (p->kind == fx::kOverrideVersion) ov = reinterpret_cast<fx::OverrideVersion*>(p)->version;
+  }
+  g_overrides.push_back(ov);
+  if (ov != std::optional<u64>(20)) return 6;
+  *context = kHandle;
+  return fx::kOk;
+}
+const fx::Api kOldOnlyApi{t_create_old_only, t_destroy, t_configure, t_query, t_dispatch};
+}  // namespace
+
+TEST(fsrfg_context_made_by_an_older_provider_when_the_newest_fails) {
+  const fg::FsrfgCalls before = fg::fsrfg_calls();
+  fg::FsrfgCalls c;
+  c.api = [](fx::Library) -> const fx::Api* { return &kOldOnlyApi; };
+  c.backend = t_backend;
+  c.resource = t_resource;
+  c.provider = [](fx::Library, fx::Context*) -> std::optional<std::string> { return std::string("3.1.6"); };
+  c.versions = [](fx::Library, u64 kind) -> fg::detail::Offered {
+    return kind == fx::kCreateFramegeneration ? fg::detail::Offered{{20, "3.1.6"}, {30, "4.0.1"}}
+                                              : fg::detail::Offered{};
+  };
+  c.fg_version = []() -> std::optional<std::string> { return std::nullopt; };
+  c.log = t_log;
+  fg::set_fsrfg_calls(c);
+  g_overrides.clear();
+  {
+    const std::expected<fg::Context, std::string> made = fg::Context::make(fx::Library::Amd, {64, 64}, 28, {64, 64}, 0);
+    CK(made.has_value() && made->provider == "3.1.6");
+    CK(g_overrides == (std::vector<std::optional<u64>>{std::nullopt, 20}));
+  }
+  // Pinned to 4.0.1, which fails, then unpinned, which fails too: no context, no further tries.
+  c.fg_version = []() -> std::optional<std::string> { return std::string("4.0"); };
+  fg::set_fsrfg_calls(c);
+  g_overrides.clear();
+  const std::expected<fg::Context, std::string> failed = fg::Context::make(fx::Library::Amd, {64, 64}, 28, {64, 64}, 0);
+  CK(!failed.has_value() && failed.error() == "the context could not be made (FidelityFX 6)");
+  CK(g_overrides == (std::vector<std::optional<u64>>{30, std::nullopt}));
   fg::set_fsrfg_calls(before);
 }

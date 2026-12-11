@@ -136,6 +136,7 @@ struct Env {
   std::optional<std::string> ads_sens;             // LARP_ADS_SENS
   std::optional<std::string> walk_scale;           // LARP_WALK_SCALE
   std::optional<std::string> flight_mouse;         // LARP_FLIGHT_MOUSE
+  std::optional<std::string> wheel_radial_panels;  // LARP_WHEEL_RADIAL_PANELS
   std::optional<std::string> stick_drag_range;     // LARP_STICK_DRAG_RANGE
 };
 
@@ -172,6 +173,9 @@ struct Controls {
   float walk_scale = DEFAULT_WALK_SCALE;
   /// In the pilot's seat the mouse flies (pitch and roll on the left stick).
   bool flight_mouse = false;
+  /// While the radial wheel is open the mouse wheel steps its panels (LB / RB) instead of pressing the D-pad's left
+  /// and right (`wheel_radial_panels`, upstream larp #5660 for #5304).
+  bool wheel_radial_panels = false;
   /// Mouse counts from the centre to a full stick in a puzzle drag (50..5000).
   float drag_range = DEFAULT_DRAG_RANGE;
   /// What the file asks for that has no effect yet (see the header's note),

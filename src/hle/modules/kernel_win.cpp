@@ -158,7 +158,7 @@ void refuse(std::string_view file) {
     std::vector<std::string> names;
   };
   static Refused* const refused = new Refused;
-  const std::string lower = detail::ascii_lower(file);
+  const std::string lower = hle::detail::ascii_lower(file);
   const std::scoped_lock lock(refused->lock);
   if (std::find(refused->names.begin(), refused->names.end(), lower) != refused->names.end()) return;
   LARP_LOG(Warn, "hle.kernel", "host DLL: outside the host policy, refused", log_arg("dll", lower));
@@ -294,7 +294,8 @@ u32 GetModuleFileNameW(void* handle, wchar_t* out, u32 size) {
 u32 GetModuleFileNameA(void* handle, char* out, u32 size) {
   const std::optional<Path> path = title_path(handle);
   if (!path) return ::GetModuleFileNameA(static_cast<HMODULE>(handle), out, size);
-  const std::string text = crash::detail::utf8(path->native());
+  // In the ANSI code page, as Windows gives an `A` API (upstream #5648).
+  const std::string text = detail::wide_to_code_page(path->native(), CP_ACP);
   return copy_truncated(std::string_view(text), out, size);
 }
 
@@ -508,5 +509,19 @@ HleModule module() {
       },
   };
 }
+
+namespace detail {
+
+std::string wide_to_code_page(std::wstring_view text, u32 code_page) {
+  if (text.size() > static_cast<usize>(INT_MAX)) return {};
+  const int wide_len = static_cast<int>(text.size());
+  const int len = ::WideCharToMultiByte(code_page, 0, text.data(), wide_len, nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return {};
+  std::string bytes(static_cast<usize>(len), '\0');
+  const int written = ::WideCharToMultiByte(code_page, 0, text.data(), wide_len, bytes.data(), len, nullptr, nullptr);
+  return written == len ? bytes : std::string{};
+}
+
+}  // namespace detail
 
 }  // namespace larp::hle::kernel

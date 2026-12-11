@@ -44,6 +44,18 @@ namespace larp::gpu::texheap {
 // The size of a heap of the pools': textures of up to this are cut from such
 // heaps.
 inline constexpr u64 kBlock = u64{64} << 20;
+// On a card with under 10 GiB of its own memory: smaller heaps, so emptied
+// ones go back sooner (upstream larp #5690).
+inline constexpr u64 kSmallCardBlock = u64{32} << 20;
+inline constexpr u64 kSmallCard = u64{10} << 30;
+
+// The heap size for a card with `dedicated` bytes of its own memory (0: not
+// known, the default).
+[[nodiscard]] constexpr u64 block_for(u64 dedicated) noexcept {
+  return dedicated != 0 && dedicated < kSmallCard ? kSmallCardBlock : kBlock;
+}
+// The heap size the allocator was made with (kBlock before it is made).
+[[nodiscard]] u64 block() noexcept;
 
 // A host texture of `desc` (the host's layout) in `state`
 // (D3D12_RESOURCE_STATES), placed in a piece of a heap of the allocator's.

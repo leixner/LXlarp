@@ -263,7 +263,7 @@ usize release_aliases(Guards& g, usize block) {
   return opened;
 }
 
-void protect(Guards& g, usize from, usize to) {
+void protect_run(Guards& g, usize from, usize to) {
   const std::optional<u64> now = hot() ? std::optional<u64>(now_ns()) : std::nullopt;
   const auto note = [&](usize a, usize b) {
     for (usize k = a; k < b; ++k) {
@@ -286,6 +286,38 @@ void protect(Guards& g, usize from, usize to) {
     }
   }
   protect_aliases(g, from, to);
+}
+
+// protect_run for the blocks of [from, to) that are a view or a hole;
+// committed memory that is no view is left as it is. guard asks whether a
+// range is a view once, of its first pages, and not at all of a range whose
+// first block the guards hold, while VirtualProtect succeeds on a thread's
+// stack or a heap as well. Such a block is in no set of the guards', so each
+// asking reports it written and asks about it again.
+void protect_views(Guards& g, usize from, usize to) {
+  static std::atomic<u32> said{0};
+  for (const PieceRun& run : pieces(from, to)) {
+    if (run.kind != Piece::Other) {
+      protect_run(g, run.from, run.to);
+      continue;
+    }
+    if (said.fetch_add(1, kRelaxed) < 4 && g_calls.warn != nullptr)
+      g_calls.warn(std::format("write watch: {:#x}..{:#x} is committed and no view, left unguarded (in a run to guard "
+                               "{:#x}..{:#x}; said 4 times)",
+                               run.from * kBlock, run.to * kBlock, from * kBlock, to * kBlock));
+  }
+}
+
+// Makes blocks [from, to) read-only (protect_run). Under Wine the system is
+// asked first what is there (protect_views, upstream larp #5414): an address
+// the title gave back can be another allocation's by the time its range is
+// guarded again (a thread's stack was seen there), and a read-only stack ends
+// the process at the thread's next push.
+void protect(Guards& g, usize from, usize to) {
+  if (g_calls.on_wine != nullptr && g_calls.on_wine())
+    protect_views(g, from, to);
+  else
+    protect_run(g, from, to);
 }
 
 bool still_hot(Guards& g, usize block) {
@@ -656,6 +688,47 @@ std::vector<Run> missing_runs(const std::set<usize>& set, usize first, usize las
   }
   if (expected < last) runs.emplace_back(expected, last);
   return runs;
+}
+
+Piece piece_of(u32 state, u32 type) noexcept {
+  if (state != kMemCommit) return Piece::Hole;
+  return type == kMemMapped ? Piece::View : Piece::Other;
+}
+
+std::vector<PieceRun> block_runs(usize from, usize to, std::span<const PieceRun> regions) {
+  std::vector<PieceRun> out;
+  if (from >= to) return out;
+  std::vector<Piece> kinds(to - from, Piece::Hole);
+  for (const PieceRun& r : regions) {
+    const usize a = std::max(r.from / kBlock, from);
+    const usize b = std::min(div_ceil(r.to, kBlock), to);
+    for (usize block = a; block < b; ++block) kinds[block - from] = std::max(kinds[block - from], r.kind);
+  }
+  for (usize i = 0; i < kinds.size(); ++i) {
+    if (!out.empty() && out.back().kind == kinds[i])
+      out.back().to = from + i + 1;
+    else
+      out.push_back({from + i, from + i + 1, kinds[i]});
+  }
+  return out;
+}
+
+std::vector<PieceRun> pieces(usize from, usize to) {
+  std::vector<PieceRun> regions;
+  usize at = from * kBlock;
+  const usize end = to * kBlock;
+  while (at < end) {
+    Region info;
+    const usize n = g_calls.virtual_query != nullptr ? g_calls.virtual_query(at, &info) : 0;
+    const usize next = std::min(sat_add(info.base, info.size), end);
+    if (n == 0 || next <= at) {
+      regions.push_back({at, end, Piece::Other});
+      break;
+    }
+    regions.push_back({at, next, piece_of(info.state, info.type)});
+    at = next;
+  }
+  return block_runs(from, to, regions);
 }
 
 // ---- The journal.

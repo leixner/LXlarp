@@ -131,9 +131,11 @@ Hresult result(AsyncBlock* block, const void* identity, T* out) {
   return XAsyncGetResult(block, identity, sizeof(T), out, nullptr);
 }
 
-// The bytes of a value, for finished_with().
+// The bytes of a value, for finished_with(): only of a type with no padding,
+// whose every byte is a value's (upstream larp #5480), so nothing of this
+// side's stack reaches the title.
 template <class T>
-  requires std::is_trivially_copyable_v<T>
+  requires std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T>
 [[nodiscard]] std::vector<u8> bytes(const T& value) {
   std::vector<u8> out(sizeof(T));
   std::memcpy(out.data(), &value, sizeof(T));

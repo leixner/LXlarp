@@ -93,6 +93,22 @@ std::optional<std::string> env(const char* name) {
 
 }  // namespace
 
+namespace {
+std::atomic<bool> g_host_nvidia{false};
+}  // namespace
+
+void set_host_nvidia(bool nvidia) noexcept { g_host_nvidia.store(nvidia, std::memory_order_relaxed); }
+bool host_nvidia() noexcept { return g_host_nvidia.load(std::memory_order_relaxed); }
+
+namespace detail {
+thread_local std::optional<bool> test_user_zero;
+thread_local std::optional<bool> test_host_nvidia;
+bool user_zero_wanted(HwStage stage) noexcept {
+  if (test_user_zero) return *test_user_zero;
+  return user_zero_for(test_host_nvidia ? *test_host_nvidia : host_nvidia(), stage);
+}
+}  // namespace detail
+
 void set_host_max_wave(u32 lanes) noexcept { g_host_max_wave.store(lanes, std::memory_order_relaxed); }
 
 bool host_uses_wave32() noexcept {

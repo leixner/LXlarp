@@ -10,6 +10,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "check.h"
 #include "larp/gpu/cardmem.h"
@@ -77,9 +78,12 @@ constexpr u64 kMib = u64{1} << 20;
 }  // namespace
 
 TEST(gpu_cardmem_target_and_reserve_follow_the_budget) {
-  // A sixteenth of the budget, at least 256 MiB, is the margin.
-  CHECK((cm::Figures{8 * kGib, 8 * kGib, 0}.target() == 8 * kGib - 512 * kMib));
-  CHECK((cm::Figures{2 * kGib, 2 * kGib, 0}.target() == 2 * kGib - 256 * kMib));
+  // A thirty-second of the budget, at least 160 MiB, is the margin (upstream #5690).
+  CHECK((cm::Figures{8 * kGib, 8 * kGib, 0}.target() == 8 * kGib - 256 * kMib));
+  CHECK((cm::Figures{2 * kGib, 2 * kGib, 0}.target() == 2 * kGib - 160 * kMib));
+  CHECK((cm::Figures{16 * kGib, 16 * kGib, 0}.target() == 16 * kGib - 512 * kMib));
+  CHECK((cm::Figures{4096 * kMib, 4096 * kMib, 0}.target() == (4096 - 160) * kMib));
+  CHECK((cm::Figures{5226 * kMib, 5226 * kMib, 0}.target() >> 20) == 5226 - 5226 / 32 - 1);
   CHECK((cm::Figures{100 * kMib, 100 * kMib, 0}.target() == 0));
   CHECK((cm::Figures{0, 0, 0}.target() == 0));
   // The reserve is a sixteenth between 256 MiB and 1 GiB.
@@ -113,13 +117,13 @@ TEST(gpu_cardmem_figures_are_the_hosts_and_bound_what_may_be_made) {
   CHECK(!cm::share_pool());
   CHECK(cm::line(hm::Account{}, 0) == "; the card's budget: the system reports no figures, so nothing is bounded");
 
-  // 8 GiB with 7 GiB in use: the target is 7.5 GiB.
+  // 8 GiB with 7 GiB in use: the target is 7.75 GiB.
   card(8 * kGib, 7 * kGib);
   const auto f = cm::figures();
   REQUIRE(f.has_value());
   CHECK(f->budget == 8 * kGib && f->system == 8 * kGib && f->used == 7 * kGib);
   CHECK(cm::may_grow(th::kBlock));
-  CHECK(cm::may_grow(512 * kMib) && !cm::may_grow(512 * kMib + 1));
+  CHECK(cm::may_grow(768 * kMib) && !cm::may_grow(768 * kMib + 1));
   // Copies: under four fifths of the budget, what was allowed counted.
   CHECK(!cm::may_place(1));
   card(8 * kGib, 6 * kGib);
@@ -129,7 +133,7 @@ TEST(gpu_cardmem_figures_are_the_hosts_and_bound_what_may_be_made) {
   // What was allowed since the look is counted with the use.
   const cm::Figures six = cm::detail::figures_of(8 * kGib, 6 * kGib, 0);
   CHECK(cm::detail::may_place_by(six, room - 100, 100) && !cm::detail::may_place_by(six, room - 100, 101));
-  CHECK(cm::detail::may_grow_by(six, kGib, 512 * kMib) && !cm::detail::may_grow_by(six, kGib, 512 * kMib + 1));
+  CHECK(cm::detail::may_grow_by(six, kGib, 768 * kMib) && !cm::detail::may_grow_by(six, kGib, 768 * kMib + 1));
   // Under 10 GiB the alias pool's copies share memory, by the first figures
   // there are and then for the run.
   if (!GetEnvironmentVariableW(L"LARP_ALIAS_SHARE", nullptr, 0)) {
@@ -169,16 +173,17 @@ TEST(gpu_cardmem_line_says_the_classes_and_what_was_given_up) {
   const std::array<u64, cm::kCounts> c = {10, 3, 5, 40 * kMib, 2, 1, 900, 700, 30 * kMib};
   const std::string line =
       cm::detail::line_text(f, a, 400 * kMib, std::array<u64, 3>{50, 50 * th::kBlock, 50 * th::kBlock + 85 * kMib}, c);
+  // (The heaps' size is the allocator's: 32 MB where an earlier test made it on a small card.)
   CHECK(line ==
-        "; the card's budget: target 7680 of a budget of 8192, the use over it by 120; by class: cache 600, placeable "
+        "; the card's budget: target 7936 of a budget of 8192, the use under it by 136; by class: cache 600, placeable "
         "500, the title's streaming 2600, required 4100 (what no pool names is with the required); the streamed "
-        "textures' heaps: 50 of 64 MB, 85 MB in heaps of one texture; since the last line: 3 of 10 looks over the "
+        "textures' heaps: 50 of " + std::to_string(th::block() >> 20) + " MB, 85 MB in heaps of one texture; since the last line: 3 of 10 looks over the "
         "target, 5 kept textures dropped for it (40 MB), 2 textures placed in a heap made past it, 1 given a heap of "
         "their own; of 900 streamed textures placed 700 on 4 KiB, 30 MB less than at 64 KiB");
   // A launch budget under the system's is said; no heaps yet, no heaps' part.
   const std::string asked =
       cm::detail::line_text(cm::detail::figures_of(8 * kGib, kGib, 6 * kGib), hm::Account{}, 0, std::nullopt, {});
-  CHECK(asked.starts_with("; the card's budget: target 5760 of a budget of 6144 (--card-budget), the use under it by 4736; "
+  CHECK(asked.starts_with("; the card's budget: target 5952 of a budget of 6144 (--card-budget), the use under it by 4928; "
                           "by class: cache 0, placeable 0, the title's streaming 0, required 1024 (what"));
   CHECK(asked.find("heaps:") == std::string::npos);
 }
@@ -385,7 +390,7 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   REQUIRE(a != nullptr);
   const auto bytes_a = th::bytes();
   REQUIRE(bytes_a.has_value());
-  CHECK((*bytes_a)[0] >= th::kBlock && (*bytes_a)[1] != 0 && (*bytes_a)[1] <= 65536);
+  CHECK((*bytes_a)[0] >= th::block() && (*bytes_a)[1] != 0 && (*bytes_a)[1] <= 65536);
   const D3D12_RESOURCE_DESC got = a->GetDesc();
   CHECK(got.Width == 64 && got.Height == 64 && got.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
   // 1024x1024 with its levels: in a pool's heap, on 64 KiB.
@@ -405,7 +410,7 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   REQUIRE(c != nullptr);
   const auto blocks = th::blocks();
   REQUIRE(blocks.has_value());
-  CHECK((*blocks)[0] >= 1 && (*blocks)[1] == (*blocks)[0] * th::kBlock && (*blocks)[2] >= (*blocks)[1] + 64 * kMib);
+  CHECK((*blocks)[0] >= 1 && (*blocks)[1] == (*blocks)[0] * th::block() && (*blocks)[2] >= (*blocks)[1] + 64 * kMib);
   CHECK(g_made_told == 3);
   const std::string line = cm::line(hm::now(), 0);
   CHECK(line.find("0 textures placed in a heap made past it, 1 given a heap of their own; of 3 streamed textures placed") !=
@@ -434,7 +439,7 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   u64 heaps = 0, in_pieces = 0;
   CHECK(gpu::mips::mips_hooks().texheap_bytes(&heaps, &in_pieces) && heaps == (*th::bytes())[0] && in_pieces == left);
   gpu::mips::CardFigures figures;
-  CHECK(gpu::mips::mips_hooks().cardmem_figures(&figures) && figures.used == kGib && figures.target == kGib - 256 * kMib &&
+  CHECK(gpu::mips::mips_hooks().cardmem_figures(&figures) && figures.used == kGib && figures.target == kGib - 160 * kMib &&
         figures.reserve == 256 * kMib);
   gpu::mips::mips_hooks().cardmem_kept_dropped(5 * kMib);
   CHECK(cm::line(hm::now(), 0).find("1 kept textures dropped for it (5 MB)") != std::string::npos);
@@ -449,4 +454,106 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   cm::set_cardmem_hooks(card_before);
   cm::detail::reset();
   th::set_texheap_hooks(before);
+}
+
+// Upstream #5690: the streaming pressure controller.
+namespace {
+constexpr cm::Sample kPressed{1000, 1000, false};
+constexpr cm::Sample kCalm{0, 700, false};
+std::vector<u32> run_pressure(cm::Pressure& p, const cm::Sample& s, u32 frames) {
+  std::vector<u32> changed;
+  for (u32 i = 0; i < frames; ++i) {
+    if (const auto level = p.step(s)) changed.push_back(*level);
+  }
+  return changed;
+}
+}  // namespace
+
+TEST(gpu_cardmem_pressure_thins_far_bands_first_and_the_nearest_last) {
+  for (u32 level = 0; level <= cm::kMostPressure; ++level) {
+    for (u32 band = 0; band < 3; ++band) CHECK(cm::adaptive_drop(level, band) >= cm::adaptive_drop(level, band + 1));
+    if (level < cm::kMostPressure) {
+      for (u32 band = 0; band <= 3; ++band) CHECK(cm::adaptive_drop(level, band) <= cm::adaptive_drop(level + 1, band));
+    }
+  }
+  const auto bands = [](u32 level) {
+    return std::array<u32, 4>{cm::adaptive_drop(level, 0), cm::adaptive_drop(level, 1), cm::adaptive_drop(level, 2),
+                              cm::adaptive_drop(level, 3)};
+  };
+  CHECK((bands(0) == std::array<u32, 4>{0, 0, 0, 0}));
+  CHECK((bands(1) == std::array<u32, 4>{1, 1, 0, 0}));
+  CHECK((bands(cm::kMostPressure) == std::array<u32, 4>{2, 2, 2, 2}));
+}
+
+TEST(gpu_cardmem_pressure_a_card_with_room_is_never_thinned) {
+  cm::Pressure p;
+  CHECK(run_pressure(p, kCalm, 10'000).empty());
+  CHECK(run_pressure(p, cm::Sample{0, 950, false}, 10'000).empty());
+  CHECK(p.level == 0);
+}
+
+TEST(gpu_cardmem_pressure_refusals_raise_fast_and_calm_lowers_slowly) {
+  cm::Pressure p;
+  CHECK((run_pressure(p, kPressed, cm::kRaiseFrames * cm::kMostPressure) == std::vector<u32>{1, 2, 3, 4}));
+  CHECK(run_pressure(p, kPressed, 1000).empty());
+  CHECK(run_pressure(p, cm::Sample{0, 990, false}, 10'000).empty());
+  CHECK(run_pressure(p, kCalm, cm::kLowerFrames - 1).empty());
+  CHECK((run_pressure(p, kCalm, 1) == std::vector<u32>{3}));
+  cm::Pressure q;
+  CHECK((run_pressure(q, cm::Sample{0, 500, true}, cm::kRaiseFrames) == std::vector<u32>{1}));
+}
+
+TEST(gpu_cardmem_pressure_the_card_past_its_target_thins_far_bands_only_and_holds) {
+  constexpr cm::Sample kOver{0, 500, true};
+  cm::Pressure p;
+  CHECK((run_pressure(p, kOver, 100'000) == std::vector<u32>{1, 2}));
+  CHECK((run_pressure(p, cm::Sample{5, 1000, true}, cm::kRaiseFrames * 2) == std::vector<u32>{3, 4}));
+  const std::vector<u32> levels = run_pressure(p, kOver, 1'000'000);
+  CHECK(!levels.empty() && levels.back() == cm::kCardOverMost);
+  for (const u32 l : levels) CHECK(l >= cm::kCardOverMost);
+}
+
+TEST(gpu_cardmem_pressure_a_lowering_undone_soon_after_asks_for_a_longer_calm) {
+  cm::Pressure p;
+  (void)run_pressure(p, kPressed, cm::kRaiseFrames * 2);
+  CHECK(p.level == 2);
+  CHECK((run_pressure(p, kCalm, cm::kLowerFrames) == std::vector<u32>{1}));
+  CHECK((run_pressure(p, kPressed, cm::kRaiseFrames) == std::vector<u32>{2}));
+  CHECK(p.bounces == 1);
+  CHECK(run_pressure(p, kCalm, cm::kLowerFrames * 2 - 1).empty());
+  CHECK((run_pressure(p, kCalm, 1) == std::vector<u32>{1}));
+  for (int i = 0; i < 10; ++i) {
+    (void)run_pressure(p, kPressed, cm::kRaiseFrames);
+    (void)run_pressure(p, kCalm, cm::kLowerFrames << cm::kMostBounces);
+  }
+  CHECK(p.bounces <= cm::kMostBounces);
+}
+
+TEST(gpu_cardmem_band_drop_takes_the_texture_detail_or_the_pressure) {
+  // Level 0 (no pager open in the tests: the tick reads nothing): the texture detail alone.
+  cm::pressure_tick(1);
+  CHECK(cm::pressure_level() == 0);
+  cm::ask_texture_drop(1);
+  CHECK(cm::band_drop(0) == 1 && cm::band_drop(3) == 1);
+  cm::ask_texture_drop(0);
+  CHECK(cm::band_drop(0) == 0 && cm::band_drop(3) == 0);
+}
+
+TEST(gpu_texheap_small_cards_get_smaller_heaps) {
+  CHECK(th::block_for(0) == th::kBlock);
+  CHECK(th::block_for(6 * kGib) == th::kSmallCardBlock);
+  CHECK(th::block_for(10 * kGib - 1) == th::kSmallCardBlock);
+  CHECK(th::block_for(10 * kGib) == th::kBlock);
+  CHECK(th::block_for(24 * kGib) == th::kBlock);
+}
+
+// Upstream #5653: LARP_ALIAS_SHARE takes the switch words, any case, blanks around them ignored.
+TEST(gpu_cardmem_alias_share_override_accepts_switch_words_and_whitespace) {
+  for (const char* on : {"1", "true", "TRUE", "on", " yes ", " 1 "})
+    CHECK(cm::detail::parse_alias_share(std::string_view(on)) == std::optional<bool>(true));
+  for (const char* off : {"0", "false", "FALSE", "off", " no ", " 0 "})
+    CHECK(cm::detail::parse_alias_share(std::string_view(off)) == std::optional<bool>(false));
+  CHECK(!cm::detail::parse_alias_share(std::nullopt).has_value());
+  for (const char* automatic : {"", "   ", "auto", "maybe"})
+    CHECK(!cm::detail::parse_alias_share(std::string_view(automatic)).has_value());
 }

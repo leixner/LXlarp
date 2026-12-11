@@ -153,6 +153,11 @@ inline constexpr u32 BUTTON_X2 = 1u << 4;
 void apply_lmb_melee(bool on_foot, bool wheel_open, u32 mb, bool enabled, std::optional<bool> unarmed,
                      u32& buttons) noexcept;
 
+/// The pad buttons the mouse wheel's notches press: the D-pad's left (up) or
+/// right (down); with `radial_panels` and the radial wheel open, LB or RB, which
+/// step its panels (upstream larp #5660).
+[[nodiscard]] u32 wheel_scroll_buttons(i32 wheel, bool wheel_open, bool radial_panels) noexcept;
+
 /// The left stick shortened to `scale` (its direction kept) while walking.
 [[nodiscard]] std::pair<float, float> walk_stick(float x, float y, float scale) noexcept;
 

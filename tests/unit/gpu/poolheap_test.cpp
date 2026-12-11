@@ -6,6 +6,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -100,10 +103,64 @@ TEST(gpu_allocators_draining_keeps_the_per_kind_vector_allocation) {
   CHECK(allocators.capacity() == capacity);
 }
 
+// Upstream #5573: each thread's home keeps its own, last in first out, and counts what all homes hold.
+TEST(gpu_allocators_home_keeps_allocators_per_thread_and_counts_them) {
+  std::atomic<usize> free_count{0};
+  al::detail::Home<std::string> heavy, light;
+  heavy.push(al::kDirect, "heavy-1", free_count);
+  heavy.push(al::kDirect, "heavy-2", free_count);
+  light.push(al::kDirect, "light-1", free_count);
+  light.push(al::kCopy, "light-copy", free_count);
+  CHECK(free_count.load() == 4);
+  CHECK(light.pop(al::kDirect, free_count) == std::optional<std::string>("light-1"));
+  CHECK(!light.pop(al::kDirect, free_count).has_value());
+  CHECK(heavy.pop(al::kDirect, free_count) == std::optional<std::string>("heavy-2"));
+  CHECK(heavy.pop(al::kDirect, free_count) == std::optional<std::string>("heavy-1"));
+  CHECK(light.pop(al::kCopy, free_count) == std::optional<std::string>("light-copy"));
+  CHECK(free_count.load() == 0);
+}
+
+// A live home takes back what is reset; a closed one or a gone one does not, and a gone one is not reset for.
+TEST(gpu_allocators_return_home_keeps_for_a_live_home_and_lets_go_otherwise) {
+  std::atomic<usize> free_count{0};
+  auto home = std::make_shared<al::detail::Home<std::string>>();
+  const std::weak_ptr<al::detail::Home<std::string>> weak = home;
+  usize resets = 0;
+  const auto reset = [&](const std::string&) { ++resets; };
+  CHECK(al::detail::return_home(weak, al::kDirect, std::string("alloc-1"), free_count, reset));
+  CHECK(resets == 1 && free_count.load() == 1);
+  CHECK(home->pop(al::kDirect, free_count) == std::optional<std::string>("alloc-1"));
+  CHECK(free_count.load() == 0);
+  // Closed (its thread ending while another returns one): let go, not counted.
+  CHECK(home->close_and_drain(free_count).empty());
+  CHECK(!al::detail::return_home(weak, al::kDirect, std::string("alloc-closed"), free_count, reset));
+  CHECK(resets == 2 && free_count.load() == 0);
+  CHECK(!home->pop(al::kDirect, free_count).has_value());
+  // Gone: not reset.
+  home.reset();
+  CHECK(!al::detail::return_home(weak, al::kDirect, std::string("alloc-dead"), free_count, reset));
+  CHECK(resets == 2 && free_count.load() == 0);
+}
+
+TEST(gpu_allocators_closing_a_home_hands_out_what_it_kept) {
+  std::atomic<usize> free_count{0};
+  auto home = std::make_shared<al::detail::Home<u32>>();
+  const std::weak_ptr<al::detail::Home<u32>> weak = home;
+  CHECK(home->push(al::kDirect, 10, free_count));
+  CHECK(home->push(al::kCopy, 20, free_count));
+  CHECK(free_count.load() == 2);
+  CHECK(home->close_and_drain(free_count) == (std::vector<u32>{10, 20}));
+  CHECK(free_count.load() == 0);
+  home.reset();
+  CHECK(weak.expired());
+}
+
 // On the host's device: a thread's lists of a frame record from one
-// allocator one after another, two open at once from two; an allocator is
-// reset once the thread has let it go and every lease is back.
-TEST(gpu_allocators_are_shared_by_a_threads_lists_and_reset_when_every_lease_is_back) {
+// allocator one after another, two open at once from two. A thread's
+// allocators are its own (upstream #5573): when it ends, those it let go are
+// let go with it, unreset, and so is one whose last lease comes back later;
+// the next thread makes its own.
+TEST(gpu_allocators_are_shared_by_a_threads_lists_and_go_with_the_thread) {
   const al::AllocatorsHooks before = al::allocators_hooks();
   al::set_allocators_hooks({});
   // With no host there is no allocator.
@@ -162,26 +219,28 @@ TEST(gpu_allocators_are_shared_by_a_threads_lists_and_reset_when_every_lease_is_
   });
   t.join();
   CHECK(lists.size() == 4 && static_cast<bool>(kept));
-  // The thread let its allocators go: the two with no lease out are reset.
+  // The thread ended: the two with no lease out went with it, unreset.
   auto now = al::detail::counts();
-  CHECK(al::detail::free_count() == free_start + 2);
-  CHECK(now[al::detail::kReset] == start[al::detail::kReset] + 2 && now[al::detail::kLists] == start[al::detail::kLists] + 4);
-  CHECK(now[al::detail::kAlive] == start[al::detail::kAlive] + 3);
-  // The last lease back: the third is.
+  CHECK(al::detail::free_count() == free_start);
+  CHECK(now[al::detail::kReset] == start[al::detail::kReset] && now[al::detail::kLists] == start[al::detail::kLists] + 4);
+  CHECK(now[al::detail::kAlive] == start[al::detail::kAlive] + 1);
+  // The last lease back: its thread is gone, so the third goes too.
   kept = al::Lease();
   now = al::detail::counts();
-  CHECK(al::detail::free_count() == free_start + 3 && now[al::detail::kReset] == start[al::detail::kReset] + 3);
+  CHECK(al::detail::free_count() == free_start && now[al::detail::kReset] == start[al::detail::kReset]);
+  CHECK(now[al::detail::kAlive] == start[al::detail::kAlive]);
   CHECK(failed == 0);
-  // The next thread takes the kept ones: none is made.
+  // The next thread makes its own.
   std::thread again([&] {
     auto a = al::create(al::kDirect, g_device);
     if (!a) return;
-    CHECK(made_told == 3 && al::detail::free_count() == free_start + 2);
+    CHECK(made_told == 4 && al::detail::free_count() == free_start);
     CHECK(SUCCEEDED(a->second->Close()));
     a->second->Release();
   });
   again.join();
-  CHECK(al::detail::free_count() == free_start + 3);
+  CHECK(al::detail::free_count() == free_start);
+  CHECK(al::detail::counts()[al::detail::kAlive] == start[al::detail::kAlive]);
   for (ID3D12GraphicsCommandList* list : lists) list->Release();
   al::skipped();
   al::log(1.0);

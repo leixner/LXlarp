@@ -100,6 +100,7 @@ WatchCalls real_watch_calls() {
             .count());
   };
   c.info = [](const std::string& line) { log_text(Level::Info, "gpu", line); };
+  c.warn = [](const std::string& line) { log_text(Level::Warn, "gpu", line); };
   return c;
 }
 

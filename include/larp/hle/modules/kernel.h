@@ -94,4 +94,10 @@ void set_title_args(const Path& exe, std::span<const std::string> args);
 
 [[nodiscard]] HleModule module();
 
+namespace detail {
+// A path for an `A` API in `code_page` (the ANSI one for GetModuleFileNameA, upstream larp #5648); empty when it
+// cannot be converted.
+[[nodiscard]] std::string wide_to_code_page(std::wstring_view text, u32 code_page);
+}  // namespace detail
+
 }  // namespace larp::hle::kernel

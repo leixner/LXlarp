@@ -19,6 +19,7 @@ namespace {
 struct World {
   u64 now = 0;
   i32 tier = 2;
+  u64 vram = 0;
   int pieces_out = 0;
   int maps = 0, unmaps = 0, geometry = 0, retired_buffers = 0;
   std::string order;
@@ -33,6 +34,7 @@ struct Saved {
     sp::SparseCalls c;
     c.host_present = [] { return true; };
     c.tiled_resources_tier = []() -> std::optional<i32> { return g_world->tier; };
+    c.adapter_memory = [] { return g_world->vram; };
     c.create_reserved = [](u64, u32) { return sp::Created{0, std::make_shared<int>(7)}; };
     c.tiles = [](gpu::hostmem::Pool, u64) -> std::optional<sp::Piece> {
       g_world->pieces_out += 1;
@@ -104,6 +106,25 @@ TEST(sparse_overflowing_span_end_saturates_at_buffer_end) {
   using P = std::optional<std::pair<u32, u32>>;
   CK(sp::span_chunks(16, 4, 15, ~u64{0}) == P({3, 3}));
   CK(sp::span_chunks(16, 4, 8, ~u64{0}) == P({2, 3}));
+}
+
+// Upstream #5499: 16 GB cards (some report a little less) commit streamed geometry whole; 8-12 GB cards stay sparse.
+TEST(sparse_geometry_whole_threshold_includes_16gb_cards_and_excludes_12gb) {
+  CK(!sp::geometry_whole_fits(0) && !sp::geometry_whole_fits(u64{8} << 30) && !sp::geometry_whole_fits(u64{12} << 30));
+  CK(!sp::geometry_whole_fits((u64{14} << 30) - 1) && sp::geometry_whole_fits(u64{14} << 30));
+  CK(sp::geometry_whole_fits(u64{16'064} << 20) && sp::geometry_whole_fits(u64{16'338} << 20));
+  CK(sp::geometry_whole_fits(u64{24} << 30));
+}
+
+TEST(sparse_geometry_is_whole_on_a_16gb_card_and_ray_tracing_pools_stay_sparse) {
+  Saved s;
+  constexpr u64 kC = sp::kTile;
+  s.w.vram = u64{16'064} << 20;
+  CK(sp::Sparse::make(4 * kC, kC, 0, sp::Class::Geometry) == nullptr);
+  CK(sp::Sparse::make(4 * kC, kC, 0, sp::Class::Positions) != nullptr);
+  CK(sp::Sparse::make(4 * kC, kC, 0, sp::Class::Structures) != nullptr);
+  s.w.vram = u64{12} << 30;
+  CK(sp::Sparse::make(4 * kC, kC, 0, sp::Class::Geometry) != nullptr);
 }
 
 TEST(sparse_a_buffers_life) {

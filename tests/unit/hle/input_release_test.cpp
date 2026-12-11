@@ -579,6 +579,20 @@ TEST(mouse_map_route) {
   CHECK((map_route(false, kInput) == MapRoute{true, false}));
 }
 
+// Upstream #5660: the wheel presses the D-pad's left or right, or with wheel_radial_panels and the radial wheel open,
+// LB or RB.
+TEST(mouse_wheel_scroll_steps_radial_panels_when_enabled_and_wheel_open) {
+  CHECK(md::wheel_scroll_buttons(1, false, false) == gi::LEFT);
+  CHECK(md::wheel_scroll_buttons(-1, false, false) == gi::RIGHT);
+  CHECK(md::wheel_scroll_buttons(1, true, false) == gi::LEFT);
+  CHECK(md::wheel_scroll_buttons(-1, true, false) == gi::RIGHT);
+  CHECK(md::wheel_scroll_buttons(0, true, true) == 0);
+  CHECK(md::wheel_scroll_buttons(1, false, true) == gi::LEFT);
+  CHECK(md::wheel_scroll_buttons(-1, false, true) == gi::RIGHT);
+  CHECK(md::wheel_scroll_buttons(1, true, true) == LEFT_SHOULDER);
+  CHECK(md::wheel_scroll_buttons(-1, true, true) == RIGHT_SHOULDER);
+}
+
 // lmb_melee_only_on_foot_unarmed_and_when_on
 TEST(mouse_lmb_melee) {
   const auto run = [](bool on_foot, bool wheel, u32 mb, bool enabled, std::optional<bool> unarmed) {

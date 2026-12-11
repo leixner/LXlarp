@@ -2,6 +2,7 @@
 // its own for it, so these go through its public functions with stand-ins
 // for the hooks, and the refdiff mode gpu-shadow-table runs it against the
 // Rust's lines.
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -231,4 +232,29 @@ TEST(gpu_shadow_table_heap_buffer_is_the_outermost_of_the_graphics_heap) {
   }
   sd::reset();
   rg::detail::reset();
+}
+
+// Upstream #5470: the copy of a buffer the title releases, or of an entry registered again under the same key, is
+// retired, and only once the table's lock is let go (the hook reads the table, which it could not under the lock).
+TEST(gpu_shadow_table_released_and_replaced_copies_are_retired_after_the_lock) {
+  fresh();
+  sh::ShadowHooks hooks = sh::shadow_hooks();
+  hooks.retire = [](sh::ShadowRef copy) {
+    g_asked += " retire" + std::to_string(copy->id) + ":" + std::to_string(entries());
+  };
+  sh::set_shadow_hooks(hooks);
+  sh::register_buffer(1, 0x3000, 0x1000);
+  sh::register_buffer(2, 0x5000, 0x1000);
+  std::weak_ptr<sh::Shadow> released = copy_for({0x3000, 1}, 11);
+  sh::unregister(1, 0x3000);
+  CK(take_asked() == " retire11:1" && released.expired());
+  // Registered again under the same key: the old entry's copy is retired.
+  std::weak_ptr<sh::Shadow> replaced = copy_for({0x5000, 2}, 12);
+  sh::register_buffer(2, 0x5000, 0x800);
+  CK(take_asked() == " retire12:1" && replaced.expired());
+  CK(entry_at({0x5000, 2}).end == 0x5800 && entry_at({0x5000, 2}).shadow == nullptr);
+  // An entry without a copy retires nothing.
+  sh::unregister(2, 0x5000);
+  CK(take_asked().empty() && entries() == 0);
+  sd::reset();
 }

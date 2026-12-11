@@ -43,6 +43,7 @@ std::string_view errc_text(Errc code) noexcept {
     case Errc::Alloc: return "VirtualAlloc for import stubs failed";
     case Errc::Full: return "import stub block is full";
     case Errc::Protect: return "VirtualProtect for import stubs failed";
+    case Errc::Flush: return "FlushInstructionCache for import stubs failed";
   }
   return "?";
 }
@@ -85,8 +86,8 @@ Res<> ThunkBlock::seal() && noexcept {
   if (VirtualProtect(base_, len_, PAGE_EXECUTE_READ, &old) == 0) {
     return std::unexpected(Error{Errc::Protect, static_cast<u32>(GetLastError())});
   }
-  FlushInstructionCache(GetCurrentProcess(), base_, len_);
-  return {};
+  const BOOL flushed = FlushInstructionCache(GetCurrentProcess(), base_, len_);
+  return detail::check_instruction_cache_flush(flushed, flushed == 0 ? static_cast<u32>(GetLastError()) : 0);
 }
 
 }  // namespace larp::thunks

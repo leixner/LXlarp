@@ -441,7 +441,12 @@ void* CreateThread(const void* attributes, usize stack, const void* start_routin
   void* const thread = create(attributes, stack, start_routine, parameter, flags | kCreateSuspended, id);
   if (thread == nullptr) return thread;
   bind(thread, Side::Title);
-  if ((flags & kCreateSuspended) == 0) LARP_HLE_HOST("kernel32.dll", "ResumeThread", u32(void*))(thread);
+  if (!detail::resume_created_thread(
+          thread, flags, [](void* t) { return LARP_HLE_HOST("kernel32.dll", "ResumeThread", u32(void*))(t); },
+          [](void* t) { LARP_HLE_HOST("kernel32.dll", "CloseHandle", i32(void*))(t); })) {
+    LARP_LOG(Warn, "hle.placement", "thread placement: ResumeThread failed; closing the suspended title thread");
+    return nullptr;
+  }
   return thread;
 }
 
