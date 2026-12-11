@@ -714,6 +714,7 @@ if(LARP_TESTS)
     tests/unit/gpu/ffx_test.cpp
     )  # larp_unit: presentation
   target_sources(larp_unit PRIVATE tests/unit/gpu/finals_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/streamed_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/pager_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/poolheap_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/heapfeed_test.cpp)
