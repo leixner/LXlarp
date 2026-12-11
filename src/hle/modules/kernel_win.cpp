@@ -513,7 +513,7 @@ HleModule module() {
 namespace detail {
 
 std::string wide_to_code_page(std::wstring_view text, u32 code_page) {
-  if (text.size() > static_cast<usize>(INT_MAX)) return {};
+  if (text.empty() || text.size() > static_cast<usize>(INT_MAX)) return {};
   const int wide_len = static_cast<int>(text.size());
   const int len = ::WideCharToMultiByte(code_page, 0, text.data(), wide_len, nullptr, 0, nullptr, nullptr);
   if (len <= 0) return {};

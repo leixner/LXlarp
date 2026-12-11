@@ -109,19 +109,19 @@ void notch(uptr owner, uptr player) {
   const auto [refs, source] = got;
   if (source == 0) return;
   const auto* table = read<const uptr*>(source);
-  auto* busy = reinterpret_cast<std::atomic<i32>*>(owner + 744);
-  auto* ref_count = reinterpret_cast<std::atomic<i32>*>(refs);
+  const std::atomic_ref<i32> busy(*reinterpret_cast<i32*>(owner + 744));
+  const std::atomic_ref<i32> ref_count(*reinterpret_cast<i32*>(refs));
   if (std::bit_cast<IsType>(table[0])(source, kSourceType) != 0) {
-    busy->fetch_add(1, std::memory_order_seq_cst);
-    ref_count->fetch_sub(1, std::memory_order_seq_cst);
+    busy.fetch_add(1, std::memory_order_seq_cst);
+    ref_count.fetch_sub(1, std::memory_order_seq_cst);
     if (apply) {
       std::bit_cast<SetKey>(table[10])(source, key);
     } else {
       *reinterpret_cast<u8*>(source + 24) = 0;
     }
-    busy->fetch_sub(1, std::memory_order_seq_cst);
+    busy.fetch_sub(1, std::memory_order_seq_cst);
   } else {
-    ref_count->fetch_sub(1, std::memory_order_seq_cst);
+    ref_count.fetch_sub(1, std::memory_order_seq_cst);
   }
 
   if (g_log.load(std::memory_order_relaxed)) {
@@ -163,10 +163,15 @@ void set_pad(uptr pad) noexcept { g_pad.store(pad, std::memory_order_relaxed); }
 
 void install(uptr base, usize size, bool log_on, bool active) noexcept {
   if (kCallSite + 5 > size) return;
+  // Publish base/flags before patching the call site so `producer` never observes `g_base == 0`.
+  g_base.store(base, std::memory_order_relaxed);
+  g_log.store(log_on, std::memory_order_relaxed);
+  g_active.store(active, std::memory_order_release);
   // call_site checks kExpectedCall, the rel32 reach, restores page protections and flushes the instruction cache.
   if (const detour::Res<> r = detour::call_site(base + kCallSite, std::span<const u8, 5>(kExpectedCall),
                                                 reinterpret_cast<uptr>(&producer));
       !r) {
+    g_active.store(false, std::memory_order_relaxed);
     if (r.error().code == detour::Errc::OtherCode) {
       log(Level::Warn, "R2 notch: not installed, the call is not the expected one (another build?)");
     } else {
@@ -175,9 +180,6 @@ void install(uptr base, usize size, bool log_on, bool active) noexcept {
     }
     return;
   }
-  g_base.store(base, std::memory_order_relaxed);
-  g_log.store(log_on, std::memory_order_relaxed);
-  g_active.store(active, std::memory_order_relaxed);
   if (active) {
     log(Level::Info, "R2 notch: the PS5 vehicle block runs after the title's vehicle trigger producer");
   } else {

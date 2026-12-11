@@ -189,6 +189,7 @@ std::vector<usize> plan_bounds(std::span<const Summary> sums) {
     if (is_cut_safe(prefix, sums.subspan(j))) {
       bounds.push_back(j);
       while (t < targets.size() && weight >= targets[t]) ++t;
+      if (t >= targets.size()) break;
     } else if (++tries >= kMaxTries) {
       break;
     }
