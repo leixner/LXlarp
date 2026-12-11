@@ -1,5 +1,7 @@
 // copyback/buffers.rs (larp-gpu 06c7b857), non-diagnostics code: see copyback.h.
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <map>
 #include <shared_mutex>
 
@@ -205,9 +207,9 @@ std::expected<usize, std::string_view> make_kept(usize resource, Case c) {
   }
   const Footprints f = calls().footprints(*copy, 0);
   const resource::PlacedFootprint footprint = f.footprint;
-  if (f.total == 0 || f.total == ~u64{0}) return std::unexpected("no copyable footprint");
-  // Every row whole, the last's padding included.
-  const u64 total = std::max(f.total, u64{footprint.row_pitch} * u64{f.rows} * u64{std::max(footprint.depth, 1u)});
+  const std::optional<u64> bytes = detail::footprint_bytes(footprint, f.rows, f.total);
+  if (!bytes) return std::unexpected("no copyable footprint");
+  const u64 total = *bytes;
   if (desc->console != std::optional<std::pair<bool, u64>>(std::pair<bool, u64>(true, footprint.row_pitch))) {
     add(PITCH_DIFFERS + at(c), 1);
     if (first_time(g_once_pitch[at(c)]))
@@ -364,22 +366,23 @@ std::expected<usize, std::string_view> item_block(usize resource, u32 level, u32
   if (!copy) return std::unexpected("no host copy of the texture");
   if (!calls().host_present()) return std::unexpected("no host");
   const CopyShape d = calls().shape(*copy);
-  const u32 mips = std::max(d.mips, 1u);
-  const u32 subresource = d.volume ? level : level + slice * mips;
+  const std::optional<u32> sub = detail::item_subresource(d, level, slice);
+  if (!sub) return std::unexpected("readback item subresource is out of range");
+  const u32 subresource = *sub;
   const Footprints f = calls().footprints(*copy, subresource);
   resource::PlacedFootprint footprint = f.footprint;
   const u32 rows = f.rows;
-  if (footprint.row_pitch == 0 || rows == 0) return std::unexpected("no copyable footprint of the item's level");
-  constexpr u32 kPitchAlignment = 256;  // D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
-  if (pitch >= footprint.row_pitch && pitch % kPitchAlignment == 0) {
-    footprint.row_pitch = pitch;
+  std::optional<u64> fitted = detail::footprint_bytes(footprint, rows, f.total);
+  if (!fitted) return std::unexpected("no copyable footprint of the item's level");
+  u64 bytes = *fitted;
+  if (const std::optional<u64> custom = detail::apply_item_pitch(footprint, rows, f.total, pitch)) {
+    bytes = *custom;
   } else {
     add(ITEM_PITCH, 1);
     if (first_time(g_once_item_pitch))
       calls().warn(
           "a readback item's row pitch is not one the host's copy can write: its block's rows are at the host's");
   }
-  const u64 bytes = u64{footprint.row_pitch} * u64{rows} * u64{std::max(footprint.depth, 1u)};
   std::optional<Block> block = make_block(std::max(bytes, u64{size}));
   if (!block) return std::unexpected("no read-back buffer");
   const usize data = block->data;
@@ -412,7 +415,10 @@ bool item_copy(usize list, usize block) {
   if (calls().copy_into_block(list, resource, subresource, buffer.buffer, footprint)) {
     add(ITEM_COPIES, 1);
     add(COPIES_BY + at(Case::Item), 1);
-    add(COPY_BYTES_BY + at(Case::Item), u64{footprint.row_pitch} * u64{rows});
+    // Saturating, every depth slice counted (upstream #5681).
+    const u64 depth = std::max(footprint.depth, 1u);
+    const u64 per = u64{footprint.row_pitch} * u64{rows};
+    add(COPY_BYTES_BY + at(Case::Item), depth != 0 && per > ~u64{0} / depth ? ~u64{0} : per * depth);
   } else {
     add(ITEM_NOT_COPIED, 1);
     if (first_time(g_once_item_copy)) calls().warn("a readback item's copy into its block was not recorded");
@@ -446,5 +452,44 @@ void detail::reset_buffers() {
   old.first.clear();
   while (!old.items.empty()) old.items.erase(old.items.begin());
 }
+
+namespace detail {
+
+std::optional<u32> item_subresource(const CopyShape& d, u32 level, u32 slice) noexcept {
+  const u32 mips = std::max(d.mips, 1u);
+  if (level >= mips || !d.texture) return std::nullopt;
+  if (d.volume) return level;
+  const u32 array = std::max(d.depth_or_array, 1u);
+  if (slice >= array) return std::nullopt;
+  const u64 sub = u64{slice} * mips + level;
+  if (sub > 0xFFFF'FFFFu) return std::nullopt;
+  return static_cast<u32>(sub);
+}
+
+std::optional<u64> footprint_bytes(const resource::PlacedFootprint& footprint, u32 rows, u64 total) noexcept {
+  constexpr u32 kMax32 = ~u32{0};
+  constexpr u64 kMax64 = ~u64{0};
+  if (total == 0 || total == kMax64 || footprint.offset == kMax64 || footprint.row_pitch == 0 ||
+      footprint.row_pitch == kMax32 || footprint.depth == kMax32 || rows == 0 || rows == kMax32)
+    return std::nullopt;
+  const u64 per_slice = u64{footprint.row_pitch} * u64{rows};  // < 2^64: both below 2^32
+  const u64 depth = std::max(footprint.depth, 1u);
+  if (per_slice > kMax64 / depth) return std::nullopt;
+  const u64 bytes = std::max(total, per_slice * depth);
+  if (bytes > static_cast<u64>(std::numeric_limits<i64>::max())) return std::nullopt;
+  return bytes;
+}
+
+std::optional<u64> apply_item_pitch(resource::PlacedFootprint& footprint, u32 rows, u64 total, u32 pitch) noexcept {
+  constexpr u32 kPitchAlignment = 256;  // D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
+  if (pitch < footprint.row_pitch || pitch % kPitchAlignment != 0) return std::nullopt;
+  resource::PlacedFootprint candidate = footprint;
+  candidate.row_pitch = pitch;
+  const std::optional<u64> bytes = footprint_bytes(candidate, rows, total);
+  if (bytes) footprint.row_pitch = pitch;
+  return bytes;
+}
+
+}  // namespace detail
 
 }  // namespace larp::gpu::copyback
