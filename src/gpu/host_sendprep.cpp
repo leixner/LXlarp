@@ -28,6 +28,7 @@ std::pair<usize, usize> page_align(usize from, usize to) noexcept {
 
 namespace {
 usize add_sat(usize a, usize b) noexcept { return a > ~usize{0} - b ? ~usize{0} : a + b; }
+usize mul_sat(usize a, usize b) noexcept { return b != 0 && a > ~usize{0} / b ? ~usize{0} : a * b; }
 }  // namespace
 
 Summary summary(std::span<const Deferred* const> hosts, const LineWrites* line) {
@@ -92,7 +93,7 @@ Summary summary(std::span<const Deferred* const> hosts, const LineWrites* line) 
     for (const Back& back : d->backs) {
       const auto [row, rows, pitch] = back.rows;
       if (row > 0 && rows > 0) {
-        const usize span = add_sat((rows - 1) * pitch, row);
+        const usize span = add_sat(mul_sat(rows - 1, pitch), row);
         const auto [ba, bb] = page_align(back.dst, add_sat(back.dst, span));
         s.writes.emplace_back(0, ba, bb);
       }

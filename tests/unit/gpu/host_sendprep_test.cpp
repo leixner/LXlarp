@@ -2,7 +2,9 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/host_defer.h"
 #include "larp/gpu/host_sendprep.h"
+#include "larp/gpu/watch.h"
 
 using namespace larp;
 namespace sp = larp::gpu::host::sendprep;
@@ -77,4 +79,18 @@ TEST(gpu_sendprep_page_align_widens_to_64k_pages) {
   CHECK((sp::page_align(0x10'0100, 0x10'0200) == std::pair<usize, usize>(0x10'0000, 0x11'0000)));
   CHECK((sp::page_align(0x20'0000, 0x20'0000) == std::pair<usize, usize>(0x20'0000, 0x20'0000)));
   CHECK((sp::page_align(0x30'0000, 0x31'0000) == std::pair<usize, usize>(0x30'0000, 0x31'0000)));
+}
+
+// A read back whose rows times pitch pass the address space (2^62 rows of 4 bytes wrap to 0): its write saturates
+// at the top page, as the Rust's saturating_mul does, instead of wrapping to a small range a later read misses.
+TEST(gpu_sendprep_a_huge_read_back_saturates_its_write) {
+  namespace gh = larp::gpu::host;
+  gh::Deferred d;
+  d.backs.push_back(gh::Back{nullptr, 0x1000'0000, {16, (usize{1} << 62) + 1, 4}});
+  const gh::Deferred* const hosts[] = {&d};
+  const sp::Summary s = sp::summary(hosts, nullptr);
+  d.backs.clear();  // no buffer to let go
+  REQUIRE(s.writes.size() == 1);
+  CHECK(std::get<1>(s.writes[0]) == 0x1000'0000);
+  CHECK(std::get<2>(s.writes[0]) == (~usize{0} & ~(larp::gpu::watch::kPage - 1)));
 }
