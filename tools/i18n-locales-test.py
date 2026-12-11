@@ -126,11 +126,17 @@ class Checks(unittest.TestCase):
         with self.assertRaises(ValueError):
             gen.no_duplicates([("a", "1"), ("a", "2")])
 
+    # The catalogs come from the Rust submodule (third_party/larp), which a build without the Rust layer, such
+    # as CI's, does not check out.
+    @unittest.skipUnless(any(gen.SRC_DIR.glob("*.json")), "third_party/larp/locales is not checked out")
     def test_bundled_catalogs_pass(self):
         locales = [(p, gen.load(p)) for p in sorted(gen.SRC_DIR.glob("*.json"))]
         self.assertEqual(len(locales), 11)
         self.assertEqual(gen.check(locales), [])
 
+    # The catalogs come from the Rust submodule (third_party/larp), which a build without the Rust layer, such
+    # as CI's, does not check out.
+    @unittest.skipUnless(any(gen.SRC_DIR.glob("*.json")), "third_party/larp/locales is not checked out")
     def test_checked_in_output_is_current(self):
         locales = [(p, gen.load(p)) for p in sorted(gen.SRC_DIR.glob("*.json"))]
         self.assertEqual(gen.OUT_FILE.read_bytes().replace(b"\r\n", b"\n"), gen.render(locales).encode("utf-8"))
