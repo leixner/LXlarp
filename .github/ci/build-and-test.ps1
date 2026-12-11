@@ -35,9 +35,10 @@ if ($all -or $BuildOnly) {
 if ($all -or $Unit) {
   $known = Get-Content "$PSScriptRoot\known-failures.txt" | ForEach-Object { ($_ -replace '#.*$', '').Trim() } |
            Where-Object { $_ }
+  # Run in the build folder, named as .\ (cmd may not search the current folder), with its stderr merged by cmd
+  # so Windows PowerShell 5.1 does not turn it into errors.
   Push-Location $Bin
-  # Its stderr is merged by cmd, so Windows PowerShell 5.1 does not turn it into errors.
-  try { $lines = @(cmd /c 'larp_unit.exe 2>&1') } finally { Pop-Location }
+  try { $lines = @(cmd /c '.\larp_unit.exe 2>&1') } finally { Pop-Location }
   $lines | Write-Output
   $summary = $lines | Where-Object { $_ -match '^\d+ tests, \d+ failed$' } | Select-Object -Last 1
   if (-not $summary) { throw 'larp_unit ended without its summary line (a crash?)' }
