@@ -2083,6 +2083,7 @@ TEST(gpu_pipeline_a_burst_after_the_phase_change_goes_to_the_in_play_workers_onl
   for (std::thread& t : workers) t.join();
   CHECK(claims.size() == 32);
   CHECK(std::ranges::all_of(claims, [](const auto& c) { return c.first < 2; }));
+}
 
 // The real `places` (not only `places_in`): a sampler at a place that is not its kTitle index makes the name this
 // run's own, which `take_run_own` reports once; a title sampler at its own index does not.
