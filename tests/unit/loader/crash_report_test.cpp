@@ -70,6 +70,10 @@ struct Fake {
   Fake(u32 code, uptr address) {
     RtlCaptureContext(&context);
     context.Rip = address;
+    // `address` belongs to another function than the captured stack frame: leaving Rsp inside this thread's stack
+    // makes RtlVirtualUnwind mis-unwind into the caller's locals (e.g. picking up `here` on Debug stacks as a fake
+    // return address and matching `tests.trap` in `past_trap`). Zeroing Rsp stops the walk after frame #0.
+    context.Rsp = 0;
     record.ExceptionCode = code;
     record.ExceptionAddress = reinterpret_cast<void*>(address);
     pointers.ExceptionRecord = &record;
