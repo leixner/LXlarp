@@ -482,6 +482,26 @@ TEST(hle1_waits_spin_on_host_objects) {
   }
 }
 
+// Upstream #5672: a title thread whose resume fails is closed and not given out; one the title asked for
+// suspended is neither resumed nor closed.
+TEST(hle1_placement_failed_resume_closes_the_new_thread) {
+  namespace d = hle::placement::detail;
+  void* const thread = reinterpret_cast<void*>(uptr{0x1000});
+  void* resumed = nullptr;
+  void* closed = nullptr;
+  CHECK(!d::resume_created_thread(
+      thread, 0, [&](void* t) { resumed = t; return ~u32{0}; }, [&](void* t) { closed = t; }));
+  CHECK(resumed == thread);
+  CHECK(closed == thread);
+  closed = nullptr;
+  CHECK(d::resume_created_thread(thread, 0, [](void*) { return u32{1}; }, [&](void* t) { closed = t; }));
+  CHECK(closed == nullptr);
+  bool touched = false;
+  CHECK(d::resume_created_thread(
+      thread, d::kCreateSuspended, [&](void*) { touched = true; return u32{0}; }, [&](void*) { touched = true; }));
+  CHECK(!touched);
+}
+
 // LARP_CORES and the better cores (placement.rs at 06c7b857).
 TEST(hle1_placement_cores_mode_words) {
   using hle::placement::Mode;
