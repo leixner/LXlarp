@@ -445,6 +445,7 @@ larp_library(larp_hle
   src/hle/rainrange.cpp
   src/hle/settings_file.cpp
   src/hle/settings_menu.cpp
+  src/hle/settings_share.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/net_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dsp_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
@@ -584,6 +585,7 @@ if(LARP_TESTS)
     tests/unit/hle/hle9_test.cpp
     tests/unit/hle/release_config_test.cpp
     tests/unit/hle/settings_menu_test.cpp
+    tests/unit/hle/settings_share_test.cpp
     apps/larp/cli.cpp
     tests/unit/gpu/leaf_test.cpp
     tests/unit/gpu/frame_test.cpp

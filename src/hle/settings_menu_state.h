@@ -1,8 +1,7 @@
 // The settings menu's state, a member of the settings' state
 // (settings_win.cpp): larp-hle settings/menu.rs `Menu` at 06c7b857, without
 // what this build's menu does not have (the key rebinding of its Controls
-// tab, the import's file dialog, the menu's own file and the new look's
-// place).
+// tab, the menu's own file and the new look's place).
 #pragma once
 
 #include <array>
@@ -44,6 +43,8 @@ struct Menu {
   std::optional<std::string> note;
   // Whether the last press came from a pad.
   bool pad = false;
+  // After the import's file dialog: when the wait for the keys to come up started, and until when it waits.
+  std::optional<std::pair<detail::Instant, detail::Instant>> dialog_release;
 };
 
 }  // namespace larp::hle::settings::menu

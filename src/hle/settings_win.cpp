@@ -4,9 +4,11 @@
 #include "larp/hle/settings.h"
 
 #include <windows.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +28,7 @@
 #include "larp/hle/modules/gameinput/mouse.h"
 #include "larp/hle/settings_file.h"
 #include "larp/hle/settings_menu.h"
+#include "larp/hle/settings_share.h"
 #include "settings_menu_state.h"
 
 namespace larp::hle::settings {

@@ -12,10 +12,14 @@
 // - The Controls tab shows `controls.ini`'s options as they are read and
 //   changes nothing (gameinput/controls.h: writing that file is not ported,
 //   nor the key rebinding).
-// - The menu style, export and import rows are there and answer with a
-//   note (settings/look.rs and settings/share.rs are not ported). The
-//   menu's own file (`menu_style.ini`) is not written; a `style = new` in
-//   it shows the classic panel.
+// - The menu style row is there and answers with a note (settings/look.rs
+//   is not ported). The menu's own file (`menu_style.ini`) is not written;
+//   a `style = new` in it shows the classic panel.
+// - The settings export and import (settings/share.rs, the format in
+//   settings_share.h) take and give what this menu has: [settings] and the
+//   classic style; the Controls tab's values are exported, and checked and
+//   skipped on import (controls.ini is not written), as are the menu's own
+//   file's values and its start options.
 // - The texts are English (settings_menu.h).
 
 namespace menu {
@@ -50,8 +54,6 @@ constexpr usize IMPORT_ROW = static_cast<usize>(-1) - 2;
 constexpr std::string_view kExportFileName = "larp-settings-export.ini";
 
 constexpr std::string_view kNoNewLook = "The new look is not in LXlarp++ yet: the classic panel is the menu.";
-constexpr std::string_view kNoExport = "The settings export is not in LXlarp++ yet.";
-constexpr std::string_view kNoImport = "The settings import is not in LXlarp++ yet.";
 constexpr std::string_view kControlsReadOnly =
     "Not changed here in LXlarp++ yet: edit controls.ini and start the game again.";
 
@@ -486,6 +488,267 @@ void change(State& s, usize o, Pick to) {
   say("settings       menu: {} {} -> {}, {}; {}", def.key, was, opt.text(to), when, saved);
 }
 
+// ---- The settings export and import (settings/share.rs) ----
+
+// The import's file dialog runs on a thread of its own, so the title's and the renderer's threads never wait for
+// it: its state, and its result once it has ended.
+enum class DialogState : u8 { Idle, Running, Done };
+std::mutex g_dialog_mu;
+DialogState g_dialog = DialogState::Idle;
+std::expected<std::optional<Path>, std::string> g_picked;
+detail::ShareHooks g_share_hooks;
+
+// The window the dialog belongs to: the foreground window if it is ours (the menu was just used in it), else none.
+HWND game_window() {
+  const HWND hwnd = GetForegroundWindow();
+  if (hwnd == nullptr) return nullptr;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  return pid == GetCurrentProcessId() ? hwnd : nullptr;
+}
+
+// The native open-file dialog (IFileOpenDialog): the .ini chosen, none if cancelled.
+std::expected<std::optional<Path>, std::string> pick_file(HWND owner, const Path& start) {
+  const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  if (FAILED(init)) return std::unexpected(std::format("COM did not start ({:#x})", static_cast<u32>(init)));
+  std::expected<std::optional<Path>, std::string> out = std::optional<Path>{};
+  IFileOpenDialog* dialog = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+  if (SUCCEEDED(hr)) {
+    FILEOPENDIALOGOPTIONS options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options)))
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    dialog->SetTitle(L"Import F10 settings (.ini)");
+    const COMDLG_FILTERSPEC types[] = {{L"Settings (*.ini)", L"*.ini"}, {L"All files", L"*.*"}};
+    dialog->SetFileTypes(2, types);
+    IShellItem* folder = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+      dialog->SetFolder(folder);
+      folder->Release();
+    }
+    hr = dialog->Show(owner);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+      hr = S_OK;
+    } else if (SUCCEEDED(hr)) {
+      IShellItem* item = nullptr;
+      hr = dialog->GetResult(&item);
+      if (SUCCEEDED(hr)) {
+        PWSTR name = nullptr;
+        hr = item->GetDisplayName(SIGDN_FILESYSPATH, &name);
+        if (SUCCEEDED(hr)) {
+          out = std::optional<Path>(Path(name));
+          CoTaskMemFree(name);
+        }
+        item->Release();
+      }
+    }
+    dialog->Release();
+  }
+  CoUninitialize();
+  if (FAILED(hr)) return std::unexpected(std::format("error {:#x}", static_cast<u32>(hr)));
+  return out;
+}
+
+// Selects `file` in Explorer, from a thread of its own (nothing waits). Explorer's exit code is 1 on success: only
+// a failure to start counts.
+void show_in_explorer(const Path& file) {
+  if (g_share_hooks.show != nullptr) {
+    g_share_hooks.show(file);
+    return;
+  }
+  std::thread([file] {
+    std::wstring command = L"explorer.exe /select,\"" + file.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    } else {
+      warn("settings: explorer.exe did not open the export (error {})", GetLastError());
+    }
+  }).detach();
+}
+
+// Whether the dialog is open. The menu takes all input meanwhile.
+bool picking() {
+  const std::lock_guard lock(g_dialog_mu);
+  return g_dialog == DialogState::Running;
+}
+
+// The dialog's result, once, if it has ended.
+std::optional<std::expected<std::optional<Path>, std::string>> take_picked() {
+  const std::lock_guard lock(g_dialog_mu);
+  if (g_dialog != DialogState::Done) return std::nullopt;
+  g_dialog = DialogState::Idle;
+  return std::move(g_picked);
+}
+
+// Opens the dialog (in `start`'s folder) on its own thread. False if a dialog is open already.
+bool start_picker(Path start) {
+  {
+    const std::lock_guard lock(g_dialog_mu);
+    if (g_dialog != DialogState::Idle) return false;
+    g_dialog = DialogState::Running;
+  }
+  const auto done = [](std::expected<std::optional<Path>, std::string> result) {
+    const std::lock_guard lock(g_dialog_mu);
+    g_picked = std::move(result);
+    g_dialog = DialogState::Done;
+  };
+  if (g_share_hooks.pick != nullptr) {
+    done(g_share_hooks.pick(start));
+    return true;
+  }
+  const HWND owner = game_window();
+  std::thread([owner, start = std::move(start), done] { done(pick_file(owner, start)); }).detach();
+  return true;
+}
+
+// `path` as an absolute path Explorer and the Shell take: made absolute against the working folder (an empty one
+// is the working folder itself), without the `\\?\` prefix.
+Path absolute_clean(const Path& path) {
+  std::error_code ec;
+  const Path p = path.empty() ? Path(L".") : path;
+  Path abs = std::filesystem::absolute(p, ec);
+  if (ec) abs = p;
+  return Path(share::strip_verbatim(abs.lexically_normal().native()));
+}
+
+// What the menu has now, as entries, every excluded key left out.
+std::vector<share::Entry> snapshot(const State& s) {
+  namespace mouse = ::larp::hle::gameinput::mouse;
+  namespace controls = ::larp::hle::gameinput::controls;
+  std::vector<share::Entry> out;
+  for (const Opt& o : s.opts)
+    out.push_back({share::kSettingsSection, std::string(o.def->key),
+                   o.wanted ? std::string(o.def->choices[*o.wanted].text) : std::string("default")});
+  out.push_back({share::kMenuSection, "style", "classic"});
+  // The Controls tab's values this build reads (its profile and bindings stay in controls.ini).
+  out.push_back({share::kControlsSection, "enabled", mouse::live_enabled() ? "1" : "0"});
+  out.push_back({share::kControlsSection, "sensitivity", std::format("{:.2f}", mouse::look_sensitivity())});
+  out.push_back({share::kControlsSection, "invert_y", mouse::look_invert_y() ? "1" : "0"});
+  out.push_back({share::kControlsSection, "wheel_invert", mouse::wheel_invert() ? "1" : "0"});
+  out.push_back({share::kControlsSection, "vehicle_auto_center",
+                 std::string(controls::auto_center_ini_value(mouse::vehicle_auto_center_mode()))});
+  out.push_back({share::kControlsSection, "keyboard_driving", mouse::keyboard_driving_wanted() ? "1" : "0"});
+  std::erase_if(out, [](const share::Entry& e) { return share::excluded(e.key); });
+  return out;
+}
+
+// Where the export is written: beside settings.ini.
+Path export_path(const State& s) { return s.path.parent_path() / Path(share::kFileName); }
+
+// Writes the export and shows it in Explorer; the note says where.
+std::string export_settings(const State& s) {
+  const std::vector<share::Entry> entries = snapshot(s);
+  const Path path = export_path(s);
+  std::string why;
+  if (!save(path, share::render(entries), &why)) {
+    say("settings       export: {} not written ({})", utf8(path), why);
+    const std::string_view args[] = {why};
+    return texts::format("share.export_failed", args);
+  }
+  const Path full = absolute_clean(path);
+  say("settings       export: {} values written to {}", entries.size(), utf8(full));
+  show_in_explorer(full);
+  // One line of the classic panel: the path's end if it does not fit.
+  const std::string count = std::to_string(entries.size());
+  const std::string_view empty_args[] = {count, ""};
+  const usize used = texts::display_width(texts::format("share.exported", empty_args));
+  const std::string shown = share::shorten_tail(utf8(full), share::kNoteColumns > used ? share::kNoteColumns - used : 0);
+  const std::string_view args[] = {count, shown};
+  return texts::format("share.exported", args);
+}
+
+// What an import did, for the note and the log.
+struct Outcome {
+  usize applied = 0;
+  usize skipped = 0;
+  usize ignored = 0;
+  bool restart = false;
+};
+
+std::optional<Pick> choice_for(const Setting& def, std::string_view value) { return parse(def, value); }
+
+// Puts a checked plan into the menu: every value through the menu's own way of changing it (so it is saved where
+// the menu saves it).
+Outcome apply(State& s, share::Plan plan) {
+  Outcome out;
+  for (const auto& [i, pick] : plan.settings) {
+    const Setting& def = SETTINGS[i];
+    const auto o = std::find_if(s.opts.begin(), s.opts.end(), [&](const Opt& x) { return x.def == &def; });
+    if (o == s.opts.end()) continue;
+    if (def.env && o->env) {
+      plan.skipped.emplace_back(std::format("{}.{}", share::kSettingsSection, def.key),
+                                std::format("fixed by {} in the environment", *def.env));
+      continue;
+    }
+    if (o->wanted != pick && when_of(*o, s.live).tag == When::Tag::Start) out.restart = true;
+    change(s, static_cast<usize>(o - s.opts.begin()), pick);
+    ++out.applied;
+  }
+  // The classic style is the one this menu has: nothing to change.
+  out.applied += plan.classic_style;
+  for (const auto& [key, why] : plan.skipped) say("settings       import: skipped {}: {}", key, why);
+  for (const std::string& key : plan.ignored) say("settings       import: ignored unknown key {}", key);
+  out.skipped = plan.skipped.size();
+  out.ignored = plan.ignored.size();
+  return out;
+}
+
+std::string note_of(const Outcome& o) {
+  const std::string a = std::to_string(o.applied), k = std::to_string(o.skipped), i = std::to_string(o.ignored);
+  const std::string_view args[] = {a, k, i};
+  std::string note = texts::format("share.imported", args);
+  if (o.restart) {
+    note += ' ';
+    note += texts::text("share.restart");
+  }
+  return note;
+}
+
+// Reads `path` as an export and applies it; the note says what happened.
+std::string import_file(State& s, const Path& path) {
+  const auto result = [&]() -> std::expected<Outcome, std::string> {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) return std::unexpected(ec.message());
+    if (size > share::kMaxBytes) return std::unexpected(std::string("the file is too large to be a settings file"));
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<u8> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (!in && !in.eof()) return std::unexpected(std::string("the file could not be read"));
+    const auto lines = share::parse(::larp::hle::gameinput::controls::decode(bytes));
+    if (!lines) return std::unexpected(lines.error());
+    return apply(s, share::plan(*lines, &choice_for));
+  }();
+  if (!result) {
+    say("settings       import: {} not imported ({})", utf8(path), result.error());
+    const std::string_view args[] = {result.error()};
+    return texts::format("share.import_failed", args);
+  }
+  say("settings       import: {}: {} applied, {} skipped, {} ignored{}", utf8(path), result->applied,
+      result->skipped, result->ignored, result->restart ? ", some at the next start" : "");
+  return note_of(*result);
+}
+
+// What the file dialog gave: imported, or why not.
+std::string finish_pick(State& s, std::expected<std::optional<Path>, std::string> result) {
+  if (!result) {
+    const std::string_view args[] = {result.error()};
+    return texts::format("share.dialog_failed", args);
+  }
+  if (!*result) return std::string(texts::text("share.cancelled"));
+  return import_file(s, **result);
+}
+
+// Starts the import's dialog; the note says what to do or why not. Its start folder must be absolute
+// (SHCreateItemFromParsingName).
+std::string start_import(const State& s) {
+  return std::string(texts::text(start_picker(absolute_clean(s.path.parent_path())) ? "share.choose"
+                                                                                    : "share.dialog_busy"));
+}
+
 void act_on_controls(State& s, u32 act, Instant now) {
   const usize count = std::size(kControlRows);
   const usize at = std::min(s.menu.cursor[TAB_CONTROLS], count - 1);
@@ -519,7 +782,9 @@ void act_on(State& s, u32 act, Instant now) {
   const usize o = list[at];
   s.menu.note.reset();
   if (special(o) && (act & CONFIRM)) {
-    s.menu.note = std::string(o == STYLE_ROW ? kNoNewLook : o == EXPORT_ROW ? kNoExport : kNoImport);
+    s.menu.note = o == STYLE_ROW    ? std::string(kNoNewLook)
+                  : o == EXPORT_ROW ? export_settings(s)
+                                    : start_import(s);
     return;
   }
   if (s.menu.edit && !special(o)) {
@@ -581,6 +846,27 @@ bool input_at(u32 held, u32 pad_buttons, std::span<const u8> raw_vks, Instant no
   State& s = *g_state;
   s.menu.last_pad_buttons = pad_buttons;
   s.menu.last_vks.assign(raw_vks.begin(), raw_vks.end());
+  // The import's file dialog ran on a thread of its own: take its result, and give the title and the menu nothing
+  // while it is open, nor until what was held for it is let go.
+  if (auto picked = take_picked()) {
+    s.menu.note = finish_pick(s, std::move(*picked));
+    s.menu.held = held;
+    s.menu.dialog_release = std::pair(now, now + DIALOG_RELEASE);
+    if (s.menu.open) show(s);
+    return true;
+  }
+  if (picking()) {
+    s.menu.held = held;
+    return true;
+  }
+  if (s.menu.dialog_release) {
+    const bool dialog_held = held != 0 || pad_buttons != 0 || !raw_vks.empty();
+    const auto [started, until] = *s.menu.dialog_release;
+    const std::optional<Instant> next = detail::release_step_bounded(started, until, now, dialog_held);
+    s.menu.dialog_release = next ? std::optional(std::pair(started, *next)) : std::nullopt;
+    s.menu.held = held;
+    return true;
+  }
   const u32 pressed = held & ~s.menu.held;
   s.menu.held = held;
   if ((pressed & FIRST_PERSON) && host().first_person_on) {
@@ -636,10 +922,23 @@ std::optional<Panel> shown_for_test() {
   return g_shown;
 }
 
+void set_share_hooks_for_test(ShareHooks hooks) { g_share_hooks = hooks; }
+
 void reset_for_test() {
   {
     const std::lock_guard lock(g_mu);
     if (g_state) g_state->menu = Menu{};
+  }
+  // No real dialog nor Explorer in a test: the dialog is cancelled at once.
+  g_share_hooks = ShareHooks{
+      .pick = [](const std::filesystem::path&) -> std::expected<std::optional<std::filesystem::path>, std::string> {
+        return std::optional<std::filesystem::path>{};
+      },
+      .show = [](const std::filesystem::path&) {},
+  };
+  {
+    const std::lock_guard lock(g_dialog_mu);
+    g_dialog = DialogState::Idle;
   }
   g_menu_open.store(false, std::memory_order_relaxed);
   const std::lock_guard lock(g_shown_mu);
