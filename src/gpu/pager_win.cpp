@@ -79,12 +79,17 @@ std::atomic<u64> g_breaches{0};
 // Bytes of the arena committed now.
 std::atomic<u64> g_committed{0};
 
+// Hand-outs refused since the start, for any reason: never reset, so a reader
+// takes differences (cardmem's streaming pressure).
+std::atomic<u64> g_refused_total{0};
+
 void add(usize i, u64 n) noexcept { g_frame[i].fetch_add(n, std::memory_order_relaxed); }
 
 // A hand-out of `bytes` refused for the reason `i` (kRefusedBudget or
 // kRefusedRoom): counted, and its bytes summed.
 void refuse(usize i, u64 bytes) noexcept {
   add(i, 1);
+  g_refused_total.fetch_add(1, std::memory_order_relaxed);
   add(i == kRefusedBudget ? kRefusedBudgetBytes : kRefusedRoomBytes, bytes);
 }
 
@@ -993,6 +998,12 @@ bool alloc_map(u8* map) {
 void free_map(u8* map) {
   const auto [freed_budget, slots] = free_map_in(map);
   detail::notify_freed(freed_budget, slots);
+}
+
+std::optional<std::array<u64, 3>> pressure_sample() {
+  if (g_arena[1].load(std::memory_order_relaxed) == 0) return std::nullopt;
+  const auto [used, budget] = title_use();
+  return std::array<u64, 3>{g_refused_total.load(std::memory_order_relaxed), used, budget};
 }
 
 void line(f64 frames) {

@@ -127,9 +127,12 @@ TEST(gpu_pager_auto_stream_budget_only_lowers_small_cards_without_an_asked_budge
   CHECK(pd::auto_stream_budget(2000 * kMib, 8 * kGib, 8 * kGib) == 2000 * kMib);
   CHECK(pd::auto_stream_budget(2000 * kMib, 16 * kGib, 16 * kGib) == 2000 * kMib);
   // No ask: a third of the smaller of the process's budget and the adapter's
-  // memory, where that memory is under 10 GiB.
+  // memory, where that memory is under 10 GiB, at least 2400 MiB (upstream #5690).
   CHECK(pd::auto_stream_budget(0, 8 * kGib, 8 * kGib) == ((8 * kGib / 3) & ~u64{0xFFFF}));
-  CHECK(pd::auto_stream_budget(0, 6 * kGib, 8 * kGib) == 2 * kGib);
+  CHECK(pd::auto_stream_budget(0, 6 * kGib, 8 * kGib) == pd::kAutoFloor);
+  CHECK(pd::auto_stream_budget(0, 5226 * kMib, 6 * kGib) == pd::kAutoFloor);
+  CHECK(pd::auto_stream_budget(1500 * kMib, 5226 * kMib, 6 * kGib) == 1500 * kMib);
+  CHECK((pd::kAutoFloor & 0xFFFF) == 0);
   // A larger adapter whose process budget is under the gate is no small card.
   CHECK(pd::auto_stream_budget(0, 8 * kGib, 16 * kGib) == 0);
   CHECK(pd::auto_stream_budget(0, 4 * kGib, 16 * kGib) == 0);
@@ -491,7 +494,6 @@ TEST(gpu_pager_the_small_reserve_takes_hand_outs_past_a_launch_budget_with_its_s
 }
 
 TEST(gpu_pager_lowers_the_titles_budgets_for_the_launch_or_a_small_card) {
-  constexpr u64 kGib = u64{1} << 30;
   const auto categories = [] {
     for (usize i = 0; i < 10; ++i) g_title.categories[i] = (i + 1) * 100 * kMib;
   };
@@ -545,7 +547,8 @@ TEST(gpu_pager_lowers_the_titles_budgets_for_the_launch_or_a_small_card) {
     pg::set_pager_hooks(hooks);
     pg::install(where(), nullptr, std::nullopt);
     pg::open(a.base, a.len);
-    CHECK(g_title.budget == 2 * kGib && g_title.categories[2] == ((300 * kMib * 2048 / 3000) & ~u64{0xFFFF}));
+    // A third is 2 GiB; the floor raises it to 2400 MiB (upstream #5690).
+    CHECK(g_title.budget == 2400 * kMib && g_title.categories[2] == ((300 * kMib * 2400 / 3000) & ~u64{0xFFFF}));
     CHECK(opened[0] == a.base && opened[1] == a.len);
     // A card of 16 GiB: the title's own.
     pd::reset();

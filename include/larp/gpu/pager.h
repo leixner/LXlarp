@@ -109,6 +109,11 @@ void free_map(u8* map);
 // The allocator's frame line, in every build.
 void line(f64 frames);
 
+// The streamed pool as cardmem's streaming pressure reads it: hand-outs
+// refused since the start, and the title's pool use and budget in bytes. None
+// before the arena is open (upstream larp #5690).
+[[nodiscard]] std::optional<std::array<u64, 3>> pressure_sample();
+
 struct PagerHooks {
   // host::host()'s adapter_memory() (null, or no host: 0).
   u64 (*host_adapter_memory)() = nullptr;
@@ -139,13 +144,20 @@ inline constexpr usize kMaxOrder = 20;
 // The title's streaming categories, each with a budget of its own.
 inline constexpr usize kCategories = 10;
 
+// The least automatic pool budget (upstream larp #5690): a third of a 6 GB
+// card's budget is too little for the title's streamed pool.
+inline constexpr u64 kAutoFloor = u64{2400} << 20;
+
 // The pool budget to lower the title's to: the launch's own where it asked
 // for one, else, on a card whose dedicated memory is under 10 GiB, a third
-// of the smaller of that and the process's current card budget, else none.
+// of the smaller of that and the process's current card budget, at least
+// kAutoFloor, else none.
 [[nodiscard]] constexpr u64 auto_stream_budget(u64 asked, u64 process_budget, u64 physical) noexcept {
   if (asked != 0) return asked;
   if (physical == 0 || physical >= (u64{10} << 30)) return 0;
-  return ((process_budget < physical ? process_budget : physical) / 3) & ~u64{0xFFFF};
+  const u64 third = ((process_budget < physical ? process_budget : physical) / 3) & ~u64{0xFFFF};
+  if (third == 0) return 0;
+  return third > kAutoFloor ? third : kAutoFloor;
 }
 
 inline constexpr u8 kBudgetTitles = 0, kBudgetAsked = 1, kBudgetAuto = 2;

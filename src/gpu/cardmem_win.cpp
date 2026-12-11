@@ -10,6 +10,7 @@
 #include "larp/core/switch.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/mips.h"
+#include "larp/gpu/pager.h"
 #include "larp/gpu/texheap.h"
 
 namespace larp::gpu::cardmem {
@@ -103,6 +104,56 @@ void ask_texture_drop(u32 levels) {
 
 u32 texture_drop() noexcept { return static_cast<u32>(g_texture_drop.load(std::memory_order_relaxed)); }
 
+namespace {
+
+std::atomic<u64> g_band_calls{0};
+std::atomic<u32> g_pressure_level{0};
+std::atomic<u64> g_pressure_frame{~u64{0}};
+// The controller and the refusals it has seen.
+std::mutex g_pressure_lock;
+Pressure g_pressure;
+u64 g_refused_seen = 0;
+
+}  // namespace
+
+u32 band_drop(u32 band) noexcept {
+  g_band_calls.fetch_add(1, std::memory_order_relaxed);
+  const u32 asked = texture_drop();
+  const u32 adaptive = adaptive_drop(g_pressure_level.load(std::memory_order_relaxed), band);
+  return asked > adaptive ? asked : adaptive;
+}
+
+u32 pressure_level() noexcept { return g_pressure_level.load(std::memory_order_relaxed); }
+
+void pressure_tick(u64 frame) {
+  u64 last = g_pressure_frame.load(std::memory_order_relaxed);
+  if (last == frame || !g_pressure_frame.compare_exchange_strong(last, frame, std::memory_order_relaxed)) return;
+  const std::optional<std::array<u64, 3>> sample = pager::pressure_sample();
+  if (!sample) return;
+  const std::unique_lock hold(g_pressure_lock, std::try_to_lock);
+  if (!hold.owns_lock()) return;
+  const auto [refused_total, used, budget] = *sample;
+  const u64 refused = refused_total > g_refused_seen ? refused_total - g_refused_seen : 0;
+  g_refused_seen = refused_total;
+  const std::optional<Figures> f = figures();
+  const bool card_over = f && f->used > f->target();
+  // (u128 in the Rust; a pool's bytes stay far below 2^64 / 1000.)
+  const u64 pool_milli = budget == 0 ? 0 : used > ~u64{0} / 1000 ? ~u64{0} : used * 1000 / budget;
+  if (frame % 600 == 0)
+    log_text(Level::Debug, kModule,
+             std::format("streaming pressure level={} pool_mb={} budget_mb={} refused={} card_over={} bands={}",
+                         g_pressure.level, used >> 20, budget >> 20, refused, card_over,
+                         g_band_calls.load(std::memory_order_relaxed)));
+  if (const std::optional<u32> level = g_pressure.step(Sample{refused, pool_milli, card_over})) {
+    g_pressure_level.store(*level, std::memory_order_relaxed);
+    log_text(Level::Info, kModule,
+             std::format("streaming pressure: far streamed textures thinned to level {} of {} (0: as the title "
+                         "chooses); the nearest keep their detail longest level={} pool_mb={} budget_mb={} "
+                         "refused={} card_over={}",
+                         *level, kMostPressure, *level, used >> 20, budget >> 20, refused, card_over));
+  }
+}
+
 void texture_drop_placed() noexcept { g_texture_drop_placed.store(true, std::memory_order_relaxed); }
 
 std::string texture_drop_status() {
@@ -180,7 +231,7 @@ std::string line_text(const std::optional<Figures>& figures, const hostmem::Acco
   if (blocks) {
     const auto& [count, pooled, all] = *blocks;
     heaps = std::format("; the streamed textures' heaps: {} of {} MB, {} MB in heaps of one texture", count,
-                        mb(texheap::kBlock), mb(all > pooled ? all - pooled : 0));
+                        mb(texheap::block()), mb(all > pooled ? all - pooled : 0));
   }
   const u64 target = f.target();
   return std::format(

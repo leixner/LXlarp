@@ -71,7 +71,7 @@ void ask(std::optional<u64> budget);
 
 // The least margin between the budget and the target, and the bounds of
 // Figures::reserve.
-inline constexpr u64 kMarginLeast = u64{256} << 20;
+inline constexpr u64 kMarginLeast = u64{160} << 20;
 inline constexpr u64 kReserveLeast = u64{256} << 20;
 inline constexpr u64 kReserveMost = u64{1} << 30;
 
@@ -81,10 +81,11 @@ struct Figures {
   u64 system = 0;  // the system's own budget
   u64 used = 0;    // the card's own memory in use, by the system's count
 
-  // What the layer aims to stay under: the budget less a sixteenth of it, at
-  // least kMarginLeast.
+  // What the layer aims to stay under: the budget less a thirty-second of
+  // it, at least kMarginLeast (upstream larp #5690: 163 MB instead of 327 MB
+  // on a 6 GB card, whose budget does not move).
   [[nodiscard]] constexpr u64 target() const noexcept {
-    const u64 margin = budget / 16 > kMarginLeast ? budget / 16 : kMarginLeast;
+    const u64 margin = budget / 32 > kMarginLeast ? budget / 32 : kMarginLeast;
     return budget > margin ? budget - margin : 0;
   }
   // The free space the streamed textures' heaps are held at while the use is
@@ -108,6 +109,91 @@ void ask_texture_drop(u32 levels);
 void texture_drop_placed() noexcept;
 // The texture detail's line for the menu: empty when it takes effect.
 [[nodiscard]] std::string texture_drop_status();
+
+// Streaming pressure (upstream larp #5690, the first part of #4495): once a
+// frame the layer reads the streamed pool's refusals and fill and whether the
+// card is past its target, and thins the title's far streamed textures by a
+// level of 0 (as the title chooses) to kMostPressure; the nearest keep their
+// detail longest.
+inline constexpr u32 kMostPressure = 4;
+// The card past its target alone raises the level to at most this, so near
+// bands keep their detail; refusals may still go higher.
+inline constexpr u32 kCardOverMost = 2;
+// Pressed frames in a row to raise a level; calm frames to lower one (doubled
+// per bounce); a raise this soon after a lowering is a bounce; bounces kept.
+inline constexpr u32 kRaiseFrames = 8;
+inline constexpr u32 kLowerFrames = 450;
+inline constexpr u32 kBounceFrames = 300;
+inline constexpr u32 kMostBounces = 3;
+
+// Levels below the title's choice for `band` (0 the farthest) at pressure
+// `level`: far bands first, every band at the most.
+[[nodiscard]] constexpr u32 adaptive_drop(u32 level, u32 band) noexcept {
+  const u32 farthest = band <= 1 ? 1 : 0;
+  switch (level) {
+    case 0: return 0;
+    case 1: return farthest;
+    case 2: return band <= 2 ? 1 : 0;
+    case 3: return 1 + farthest;
+    default: return 2;  // the most the texture detail takes
+  }
+}
+
+// One frame's reading of the streamed pool.
+struct Sample {
+  u64 refused = 0;     // hand-outs refused since the last frame
+  u64 pool_milli = 0;  // the pool's use, in thousandths of its budget
+  bool card_over = false;
+};
+
+// The controller: raises fast while pressed, lowers slowly while calm.
+struct Pressure {
+  u32 level = 0;
+  u32 hot = 0;
+  u32 calm = 0;
+  u32 bounces = 0;
+  u32 since_lower = ~u32{0};
+
+  // A frame's sample: the new level when it changes.
+  constexpr std::optional<u32> step(const Sample& s) noexcept {
+    if (since_lower != ~u32{0}) ++since_lower;
+    const bool card_pressed = s.card_over && level < kCardOverMost;
+    if (s.refused > 0 || card_pressed) {
+      calm = 0;
+      ++hot;
+      if (hot >= kRaiseFrames && level < kMostPressure) {
+        hot = 0;
+        if (since_lower <= kBounceFrames) bounces = bounces + 1 < kMostBounces ? bounces + 1 : kMostBounces;
+        ++level;
+        return level;
+      }
+      return std::nullopt;
+    }
+    hot = 0;
+    if (s.pool_milli >= 900 || (s.card_over && level <= kCardOverMost)) {
+      calm = 0;
+      return std::nullopt;
+    }
+    ++calm;
+    if (level > 0 && calm >= (kLowerFrames << bounces)) {
+      calm = 0;
+      --level;
+      since_lower = 0;
+      if (level == 0 && bounces > 0) --bounces;
+      return level;
+    }
+    return std::nullopt;
+  }
+};
+
+// The levels below the title's choice for `band`: the texture detail's, or
+// the pressure's where that is more (the title's band hook reads it).
+[[nodiscard]] u32 band_drop(u32 band) noexcept;
+// Steps the pressure once for `frame` (frame.cpp's wait, at a frame's start;
+// later calls for the same frame, or while another steps it, do nothing).
+void pressure_tick(u64 frame);
+// The pressure's level now.
+[[nodiscard]] u32 pressure_level() noexcept;
 
 // Whether the streamed textures' heaps may grow by `bytes`: the use, with
 // what those heaps grew by since the frame's look, stays at or under the
