@@ -1,4 +1,4 @@
-LarpCity Neo - recommended settings for this PC
+LXlarp++ - recommended settings for this PC
 Written anew at each start by the system check. Nothing here is applied by itself:
 copy the lines you want. A value you set yourself is never changed.
 

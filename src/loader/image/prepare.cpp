@@ -31,17 +31,56 @@ std::optional<u32> read_u32(std::span<const u8> d, usize at) {
   return v;
 }
 
-std::optional<usize> optional_header_offset(std::span<const u8> d) {
-  auto l = read_u32(d, kDosLfanew);
-  if (!l) return std::nullopt;
-  return usize{*l} + kNtSignatureSize + kFileHeaderSize;
-}
+}  // namespace
 
+namespace detail {
+
+// The file header: after a "PE\0\0" signature at e_lfanew, the signature and the header inside the file (upstream
+// #5710).
 std::optional<usize> file_header_offset(std::span<const u8> d) {
   auto l = read_u32(d, kDosLfanew);
   if (!l) return std::nullopt;
-  return usize{*l} + kNtSignatureSize;
+  const usize lfanew = *l;
+  const auto sig = read_u32(d, lfanew);
+  if (!sig || *sig != 0x00004550u) return std::nullopt;
+  const usize file = lfanew + kNtSignatureSize;
+  if (file > d.size() || d.size() - file < kFileHeaderSize) return std::nullopt;
+  return file;
 }
+
+// The optional header: after the file header, and its SizeOfOptionalHeader bytes inside the file (upstream #5710).
+std::optional<usize> optional_header_offset(std::span<const u8> d) {
+  const auto file = file_header_offset(d);
+  if (!file) return std::nullopt;
+  const usize size = usize{d[*file + 16]} | usize{d[*file + 17]} << 8;
+  const usize opt = *file + kFileHeaderSize;
+  if (opt > d.size() || d.size() - opt < size) return std::nullopt;
+  return opt;
+}
+
+// The RVA an IMAGE_REL_BASED_DIR64 entry of the block at `page` patches; none for another type or past 4 GiB
+// (upstream #5663).
+std::optional<u32> dir64_target(u32 page, u16 entry) noexcept {
+  constexpr u16 kDir64 = 10;
+  if ((entry >> 12) != kDir64) return std::nullopt;
+  const u32 off = entry & 0xFFFu;
+  if (page > 0xFFFFFFFFu - off) return std::nullopt;
+  return page + off;
+}
+
+// The RVA of a TLS directory's AddressOfCallbacks; none past 4 GiB (upstream #5663).
+std::optional<u32> tls_callbacks_rva(u32 directory_rva) noexcept {
+  constexpr u32 at = static_cast<u32>(kTls64AddressOfCallbacks);
+  if (directory_rva > 0xFFFFFFFFu - at) return std::nullopt;
+  return directory_rva + at;
+}
+
+}  // namespace detail
+
+namespace {
+
+using detail::file_header_offset;
+using detail::optional_header_offset;
 
 std::optional<usize> data_directory_offset(std::span<const u8> d, usize index) {
   auto opt = optional_header_offset(d);
@@ -73,7 +112,6 @@ Result<void> write_le(std::vector<u8>& b, usize at, T v) {
 // Every IMAGE_REL_BASED_DIR64 relocation: (file offset of its entry, RVA it
 // patches). Empty when the table is unreadable (as Rust: stop, no error).
 std::vector<std::pair<usize, u32>> dir64_relocations(std::span<const u8> bytes, const pe::ImageInfo& info) {
-  constexpr u16 kDir64 = 10;
   std::vector<std::pair<usize, u32>> out;
   auto d = data_directory_offset(bytes, kDirBaseReloc);
   if (!d) return out;
@@ -94,7 +132,7 @@ std::vector<std::pair<usize, u32>> dir64_relocations(std::span<const u8> bytes, 
       if (entry + 2 > bytes.size()) break;
       u16 e;
       std::memcpy(&e, bytes.data() + entry, 2);
-      if ((e >> 12) == kDir64) out.emplace_back(entry, *page + (e & 0xFFFu));
+      if (const auto target = detail::dir64_target(*page, e)) out.emplace_back(entry, *target);
     }
     at += block;
   }
@@ -158,9 +196,10 @@ Result<PreparedImage> prepare(std::span<const u8> original, Arena& arena) noexce
     // Its base relocation would turn the 0 into `delta` whenever the copy is
     // mapped away from its preferred base (Wine always does for DYNAMIC_BASE
     // images). Make that entry a no-op (IMAGE_REL_BASED_ABSOLUTE).
-    const u32 field_rva = info.tls->directory_rva + static_cast<u32>(kTls64AddressOfCallbacks);
+    const auto field_rva = detail::tls_callbacks_rva(info.tls->directory_rva);
+    if (!field_rva) return err(Errc::Overflow);  // "TLS callback RVA overflow"
     for (const auto& [entry, target] : dir64_relocations(b, info))
-      if (target == field_rva) LARP_TRY(write_le<u16>(b, entry, 0));
+      if (target == *field_rva) LARP_TRY(write_le<u16>(b, entry, 0));
   }
   return out;
 }

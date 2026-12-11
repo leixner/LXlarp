@@ -354,7 +354,7 @@ std::vector<std::string> advisor_lines(const Profile& pc, const Current& now, co
 }
 
 std::string file_text(const Profile& pc, const Current& now, const Advice& advice) {
-  std::string text = "LarpCity Neo - recommended settings for this PC\r\n"
+  std::string text = "LXlarp++ - recommended settings for this PC\r\n"
                      "Written anew at each start by the system check. Nothing here is applied by itself:\r\n"
                      "copy the lines you want. A value you set yourself is never changed.\r\n\r\n";
   for (const std::string& line : block(pc, now, advice)) {
