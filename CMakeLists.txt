@@ -621,6 +621,7 @@ if(LARP_TESTS)
     tests/unit/formats/bcpack_test.cpp
     tests/unit/formats/xma_test.cpp
     tests/unit/formats/texture_test.cpp
+    tests/unit/formats/texture_layout_test.cpp
     tests/unit/formats/deflate_test.cpp
     tests/unit/formats/gfx_test.cpp
     tests/unit/game/prompts_test.cpp)
