@@ -49,8 +49,11 @@ if ($all -or $Unit) {
   foreach ($t in $new) { Write-Output "::error::$t failed" }
   Write-Output "larp_unit: $summary; known failures: $($failed.Count - $new.Count); new failures: $($new.Count)"
   if ($new.Count -gt 0) { exit 1 }
+  $global:LASTEXITCODE = 0  # larp_unit's own code counts the known failures; GitHub's pwsh step exits with it
 }
 
 if ($all -or $Refdiff) {
   Invoke-InVs "ctest --test-dir `"$Bin`" --output-on-failure -E `"^larp_unit$`""
 }
+
+exit 0
