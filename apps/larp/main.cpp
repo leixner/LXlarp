@@ -19,6 +19,7 @@
 #include "agility.h"
 #endif
 #include "cli.h"
+#include "shader_info.h"
 #include "edition.h"
 #include "graphics_mode.h"
 #include "host_name.h"
@@ -152,6 +153,9 @@ int wmain(int argc, wchar_t** argv) {
       break;
     case app::Command::Inspect:
       code = app::inspect::run(cli->inspect);
+      break;
+    case app::Command::ShaderInfo:
+      code = app::shader_info::run(cli->shader_info);
       break;
     case app::Command::Run: {
       // As main.rs: the mod alias first, then the driver's shader heap, and

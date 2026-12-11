@@ -44,9 +44,19 @@ enum class Command : u8 {
   ZipLogs,
   NvProfile,
   Inspect,
+  ShaderInfo,
   Help,       // `--help`, `-h`, `help`
   Version,    // `--version`, `-V`
   NotPorted,  // a command of the Rust the C++ build does not have yet
+};
+
+// `larp shader-info [--verbose] [--disasm] [PATHS]...`
+struct ShaderInfoArgs {
+  std::vector<std::string> paths;
+  bool verbose = false;
+  bool disasm = false;
+
+  friend bool operator==(const ShaderInfoArgs&, const ShaderInfoArgs&) = default;
 };
 
 // `larp nv-profile`: without an option, the shader heap's size as the driver
@@ -88,6 +98,7 @@ struct Cli {
   RunArgs run;
   NvProfileArgs nv_profile;
   InspectArgs inspect;
+  ShaderInfoArgs shader_info;
   // For NotPorted: the command as written.
   std::string name;
 };
