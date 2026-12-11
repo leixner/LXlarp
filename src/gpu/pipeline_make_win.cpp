@@ -1368,12 +1368,8 @@ const HostPipeline* ready(const std::shared_ptr<Pending>& p) {
           // loads (render phases not built, or fewer than 120 gameplay frames). Once in play a pipeline that is not
           // lasting may miss a draw once (dropped_once; every time with LARP_ASYNC_PIPELINES=1), the workers making
           // it meanwhile, so driving does not stand for seconds (upstream #2673).
-          if (detail::should_skip_wait_in_play(p->lasting(), world_loaded(), p->dropped_once.load(kRelaxed),
-                                               async_pipelines_opt_in())) {
-            p->dropped_once.store(true, kRelaxed);
-          } else {
+          if (!detail::claim_async_skip(p->lasting(), world_loaded(), p->dropped_once, async_pipelines_opt_in()))
             wait_for(p, frame);
-          }
         } else {
           wait(*p, frame);
           if (p->made.get() == nullptr && p->lasting() && p->asked.load(kRelaxed) == frame) wait_lasting(p, frame);

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -801,12 +802,18 @@ void note_non_gameplay_window();
 // LARP_ASYNC_PIPELINES (1, true, yes, on; read once): a pipeline not made at its draw is never waited for in play.
 [[nodiscard]] bool async_pipelines_opt_in();
 namespace detail {
-// Whether a draw in play goes without its pipeline that is not made yet, the workers making it meanwhile: never for
-// a lasting one (compute, the skin bake) nor before the world is loaded; once for the others (`dropped_once`: the
-// next ask waits), and every time with LARP_ASYNC_PIPELINES.
-[[nodiscard]] constexpr bool should_skip_wait_in_play(bool lasting, bool loaded, bool dropped_once,
-                                                      bool repeat_opt_in) noexcept {
-  return !lasting && loaded && (repeat_opt_in || !dropped_once);
+// Whether a draw in play goes without its pipeline that is not made yet, the workers making it meanwhile (make.rs
+// claim_async_skip): never for a lasting one (compute, the skin bake) nor before the world is loaded; once for the
+// others, claimed by setting `dropped_once` (the next ask waits; of draws on several threads at once, one goes
+// without), and every time with LARP_ASYNC_PIPELINES.
+[[nodiscard]] inline bool claim_async_skip(bool lasting, bool loaded, std::atomic<bool>& dropped_once,
+                                           bool repeat_opt_in) noexcept {
+  if (lasting || !loaded) return false;
+  if (repeat_opt_in) {
+    dropped_once.store(true, std::memory_order_relaxed);
+    return true;
+  }
+  return !dropped_once.exchange(true, std::memory_order_acq_rel);
 }
 // Tests: the gameplay frames, the windows with fewer draws in a row, and the render phases' flag, set (none: left).
 void set_world_for_tests(u64 gameplay_frames, u64 non_gameplay_windows, std::optional<bool> phases_done) noexcept;
