@@ -93,7 +93,7 @@ ctest --test-dir ..\larpcity-neo-build\msvc-release --output-on-failure
   ```
 
   `design/HYBRID.md` has what the AMD build does differently.
-- A test release names itself: `-DNEO_RELEASE=ON` gives the log line `larp build neo-t<N> (<commit>)` and the window title `LarpCity Neo · Test <N>`, N being `NEO_TEST` in `CMakeLists.txt` (`-DNEO_TEST=<N>` for another). `-DLARP_BUILD=<name>` and `"-DLARP_BUILD_TITLE=<text>"` name a build by hand. Without any of them a build calls itself `cpp-<commit>`.
+- A test release names itself: `-DNEO_RELEASE=ON` gives the log line `larp build neo-t<N> (<commit>)` and the window title `LXlarp++ · Test <N>`, N being `NEO_TEST` in `CMakeLists.txt` (`-DNEO_TEST=<N>` for another). `-DLARP_BUILD=<name>` and `"-DLARP_BUILD_TITLE=<text>"` name a build by hand. Without any of them a build calls itself `cpp-<commit>`.
 - `-DLARP_RUST_GPU=OFF` builds a pure C++ `larp.exe` with no Rust at all. It does not run the title yet: the C++ GPU layer is not finished.
 - `-DLARP_RUST_SRC=pinned` is for the development tree only: it needs the reference snapshot `ref/src`, which is not in this repository.
 - `build.ps1` does configure, build and unit tests for a machine whose `vcvars64.bat` does not find the Windows SDK.
