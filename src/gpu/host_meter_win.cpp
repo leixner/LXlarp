@@ -11,6 +11,7 @@
 
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_report.h"
+#include "larp/gpu/list.h"
 
 #include <windows.h>
 
@@ -25,6 +26,8 @@ i64 real_now_ns() {
 
 void real_side(Side which, f64) {
   if (which == Side::PresentsAheadLine) presents_ahead_line();
+  // After the reflex line, as the Rust's meter says it (upstream #3751).
+  if (which == Side::ReflexLine) list::record_priority_line();
 }
 
 void real_log(Level level, std::string_view text) { log_text(level, "larp_gpu::host", text); }

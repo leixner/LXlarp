@@ -587,6 +587,7 @@ if(LARP_TESTS)
     tests/unit/gpu/fence_test.cpp
     tests/unit/gpu/heaps_test.cpp
     tests/unit/gpu/residency_test.cpp
+    tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
     tests/unit/gpu/list_test.cpp
     tests/unit/gpu/pipeline_test.cpp
