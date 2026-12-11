@@ -888,6 +888,7 @@ if(LARP_TESTS)
   # larp-shader emit/wave.rs (whole-wave sections), counted.rs (loops that count to a literal) and threading.rs
   # (constant edges of uniform diamonds) vs the Rust: 1,500 of 30,000 programs of the Rust's `refdiff emit-gen`.
   target_sources(larp_unit PRIVATE tests/unit/shader/emit_wave_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/shader/emit_user_zero_test.cpp)
   foreach(module wave counted threading)
     add_test(NAME refdiff_emit_${module} COMMAND ${CMAKE_COMMAND}
       -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=emit "-DARGS=${module} \"${PROJECT_SOURCE_DIR}/tests/unit/emit_programs_1500.txt\""

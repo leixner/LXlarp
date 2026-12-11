@@ -375,6 +375,9 @@ struct Lower {
   std::set<ir::Value> read_phis_;
   const std::map<ir::Value, std::pair<usize, u32>>& params_;
   std::optional<V> user_data_;
+  // The shader::kUserZero dword once loaded, and whether it is being loaded (user_at).
+  std::optional<V> user_zero_;
+  bool user_zero_loading_ = false;
   std::map<u32, UserData> user_reads_;
   std::set<std::pair<u8, u32>> half_views_;
   u32 half_accesses_ = 0;

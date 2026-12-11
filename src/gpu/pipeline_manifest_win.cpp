@@ -108,7 +108,7 @@ void append_le(std::vector<u8>& out, T v) {
 
 // The settings a translation runs with, as the shader cache's identity takes
 // them in: the loop limit, the view heap's null slot and the end of the
-// title's slots there, whether the host runs waves of 32, the clean-up passes
+// title's slots there, whether the host runs waves of 32 and whether it is NVIDIA's, the clean-up passes
 // and every switch a translation reads, by name whatever their prefix; the
 // sources and the package version are in the executable's hash. An input
 // added to the shader cache's `build` is to be added here.
@@ -122,6 +122,8 @@ std::array<u8, 32> translation_settings() {
   hash.pod(descriptor::view_title_limit());
   const auto& translator = shader_cache::translator_hooks();
   hash.pod(u8{translator.host_uses_wave32 != nullptr && translator.host_uses_wave32()});
+  // Whether the host is NVIDIA's (upstream #2811: its graphics stages read user data at rows the driver cannot know).
+  hash.pod(u8{shader::emit::host_nvidia()});
   hash.pod(shader::emit::shader_opt());
   hash.pod(u64{shader::kSwitches.size()});
   for (const std::string_view name : shader::kSwitches) {

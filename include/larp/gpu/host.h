@@ -81,6 +81,8 @@ struct CreateCalls {
   void (*samplers_prime)(ID3D12Device* device) = nullptr;
   void (*tdr_log)() = nullptr;
   void (*set_host_max_wave)(u32 lanes) = nullptr;
+  // larp_shader::emit::set_host_nvidia of the device's adapter (VendorId 0x10de); unset: nothing.
+  void (*set_host_nvidia)(ID3D12Device* device) = nullptr;
   // device.cast::<ID3D12InfoQueue>.
   i32 (*info_queue)(ID3D12Device* device, void** out) = nullptr;
   // CreateCommandQueue(type), CreateFence(0, NONE), CreateEventW(None, false, false, None).

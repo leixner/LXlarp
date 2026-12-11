@@ -77,6 +77,7 @@ void stand_in() {
   c.samplers_prime = [](ID3D12Device*) {};
   c.tdr_log = [] {};
   c.set_host_max_wave = [](u32) {};
+  c.set_host_nvidia = [](ID3D12Device*) {};
   c.info_queue = [](ID3D12Device*, void** out) -> i32 {
     *out = obj();
     return 0;

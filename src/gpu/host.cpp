@@ -105,6 +105,7 @@ void set_create_calls(const CreateCalls& calls) noexcept {
   take(m.samplers_prime, calls.samplers_prime);
   take(m.tdr_log, calls.tdr_log);
   take(m.set_host_max_wave, calls.set_host_max_wave);
+  take(m.set_host_nvidia, calls.set_host_nvidia);
   take(m.info_queue, calls.info_queue);
   take(m.create_queue, calls.create_queue);
   take(m.create_fence, calls.create_fence);
@@ -209,6 +210,9 @@ std::expected<std::unique_ptr<Host>, WinError> create() {
   c.samplers_prime(dev);
   c.tdr_log();
   // The widest wave the GPU runs.
+  // NVIDIA's graphics stages read user data at rows the driver cannot know (larp_shader's kUserZero), whichever
+  // way the device was chosen.
+  if (c.set_host_nvidia != nullptr) c.set_host_nvidia(dev);
   Features o1;
   if (const i32 hr = device_calls().check_feature(dev, Feature::Options1, &o1); hr >= 0) {
     say(Level::Info, std::format("host device: wave lanes min={} max={}", o1.wave_min, o1.wave_max));
