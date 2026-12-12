@@ -1,12 +1,20 @@
 // host.rs's texture sends ahead of a submission (gpu-host-15b2; host.rs 8530-8900, 8925-8940). See host_texsends.h.
 #include "larp/gpu/host_texsends.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <format>
 #include <mutex>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
+#include "larp/gpu/submit_profile.h"
 #include <string>
+#include <vector>
 #include <utility>
 
+#include "larp/core/log.h"
 #include "larp/gpu/host_lists.h"
 #include "larp/gpu/host_retire.h"
 #include "larp/gpu/host_sends.h"
@@ -63,6 +71,65 @@ void keep_sent(Host& host, u64 number, ListRef list, std::unique_ptr<list::HeldL
 std::mutex g_ready_mu;
 std::optional<bool> g_ready;
 
+bool parallel_mirrors_enabled() noexcept {
+  char value[2]{};
+  return GetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", value, sizeof value) == 1 && value[0] == '1';
+}
+
+struct MirrorBatch {
+  const std::vector<u64>& handles;
+  std::atomic<usize> next{0};
+};
+
+void make_mirror_chunks(MirrorBatch& batch) noexcept {
+  constexpr usize kChunk = 8;
+  const usize count = batch.handles.size();
+  for (;;) {
+    const usize first = batch.next.fetch_add(kChunk, std::memory_order_relaxed);
+    if (first >= count) return;
+    const usize last = std::min(first + kChunk, count);
+    for (usize i = first; i < last; ++i) t().mirror_now(batch.handles[i]);
+  }
+}
+
+void CALLBACK make_mirror_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
+  make_mirror_chunks(*static_cast<MirrorBatch*>(context));
+}
+
+// The drain owns the handles until every callback has returned. Windows'
+// thread pool reuses its workers across drains, avoiding a fresh OS thread
+// for every streamed texture batch. The caller also claims chunks.
+void mirror_drain_handles(const std::vector<u64>& handles) {
+  constexpr usize kFewest = 32;
+  if (handles.size() < kFewest || !parallel_mirrors_enabled()) {
+    for (u64 handle : handles) t().mirror_now(handle);
+    return;
+  }
+
+  MirrorBatch batch{handles};
+  std::array<PTP_WORK, 2> work{};
+  usize submitted = 0;
+  for (; submitted < work.size(); ++submitted) {
+    work[submitted] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
+    if (work[submitted] == nullptr) break;
+    SubmitThreadpoolWork(work[submitted]);
+  }
+
+  if (submitted == 0) {
+    make_mirror_chunks(batch);
+    return;
+  }
+  make_mirror_chunks(batch);
+  for (usize i = 0; i < submitted; ++i) {
+    WaitForThreadpoolWorkCallbacks(work[i], FALSE);
+    CloseThreadpoolWork(work[i]);
+  }
+  static std::once_flag first;
+  std::call_once(first, [&] {
+    log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
+                                                       handles.size(), submitted));
+  });
+}
 }  // namespace
 
 const TexSendCalls& texsend_calls() noexcept { return g_calls; }
@@ -112,8 +179,16 @@ void set_texsend_calls(const TexSendCalls& calls) noexcept {
 
 void texture_send(Host& host, u64 number) {
   // The mip handles' first: a handle's slots are made again after its texture's copies, under the same holds.
+  using submit_profile::TexturePhase;
+  submit_profile::TextureTimer timer;
   mips_send(host, number);
-  if (std::optional<texevents::Drained> drained = t().tex_take()) texture_drain(host, number, std::move(*drained));
+  timer.finish(TexturePhase::Mips);
+  auto drained = t().tex_take();
+  timer.finish(TexturePhase::Take);
+  if (drained) {
+    texture_drain(host, number, std::move(*drained));
+    timer.reset();
+  }
   const std::vector<u64> due = t().tex_due();
   if (!due.empty()) {
     const u64 began = s().now();
@@ -124,6 +199,7 @@ void texture_send(Host& host, u64 number) {
     const u64 now = s().now();
     t().flips_took(now > began ? now - began : 0);
   }
+  timer.finish(TexturePhase::Due);
   // Last, so that a slot held on a released texture is flipped first: the slots whose released texture no list reads
   // any more.
   std::vector<std::pair<u64, HostedRef>> lingered = t().lingered(finished());
@@ -136,9 +212,11 @@ void texture_send(Host& host, u64 number) {
       t().tex_nulled();
     }
   }
+  timer.finish(TexturePhase::Linger);
 }
 
 void texture_drain(Host& host, u64 number, texevents::Drained drained) {
+  submit_profile::TextureTimer timer;
   // Slots showing a texture whose memory was released keep it for the lists that may still read them.
   for (auto& each : drained.unbind) {
     auto [handle, hosted] = std::move(each);
@@ -158,13 +236,16 @@ void texture_drain(Host& host, u64 number, texevents::Drained drained) {
     // Each texture moves once to the copy state and once out of it, however many uploads of it the drain has. (Each
     // with its texture, made here if neither the texture thread nor a slot needed it yet; one the host had no memory
     // for has no copy and no state.)
-    std::set<const texevents::Hosted*> seen;
+    std::unordered_set<const texevents::Hosted*> seen;
+    seen.reserve(drained.uploads.size());
     std::vector<std::pair<const HostedRef*, ID3D12Resource*>> textures;
+    textures.reserve(drained.uploads.size());
     for (const texevents::Upload& u : drained.uploads) {
       if (!seen.insert(u.hosted.get()).second) continue;
       if (ID3D12Resource* const texture = t().hosted_texture(u.hosted)) textures.emplace_back(&u.hosted, texture);
     }
     std::vector<Transition> to_copy;
+    to_copy.reserve(textures.size());
     for (const auto& [h, texture] : textures) {
       if (t().hosted_ready(*h)) to_copy.push_back(Transition{texture, read, kCopyDest});
     }
@@ -202,7 +283,9 @@ void texture_drain(Host& host, u64 number, texevents::Drained drained) {
     upload.from = texevents::ResourceRef();
   }
   drained.uploads.clear();
-  for (const u64 handle : drained.mirrors) t().mirror_now(handle);
+  timer.finish(submit_profile::TexturePhase::Upload);
+  mirror_drain_handles(drained.mirrors);
+  timer.finish(submit_profile::TexturePhase::Mirrors);
 }
 
 void mips_send(Host& host, u64 number) {
@@ -217,14 +300,24 @@ void mips_send(Host& host, u64 number) {
     u32 state;
   };
   std::vector<Seen> seen;
+  // Keep the vector in first-use order for final transitions and resource release.
+  std::optional<std::unordered_map<const texevents::Hosted*, usize>> index;
   // (A texture the host had no memory for has no copy and no state.)
-  auto find = [&seen](const HostedRef& hosted) -> std::optional<usize> {
-    for (usize i = 0; i < seen.size(); ++i) {
-      if (seen[i].hosted.get() == hosted.get()) return i;
+  auto find = [&seen, &index](const HostedRef& hosted) -> std::optional<usize> {
+    if (!index && seen.size() >= 16) {
+      index.emplace().reserve(seen.size() * 2);
+      for (usize i = 0; i < seen.size(); ++i) index->emplace(seen[i].hosted.get(), i);
+    }
+    if (index) {
+      if (auto it = index->find(hosted.get()); it != index->end()) return it->second;
+    } else {
+      for (usize i = 0; i < seen.size(); ++i)
+        if (seen[i].hosted.get() == hosted.get()) return i;
     }
     ID3D12Resource* const texture = t().hosted_texture(hosted);
     if (texture == nullptr) return std::nullopt;
     const u32 state = t().hosted_ready(hosted) ? t().hosted_rest(hosted) : kCopyDest;
+    if (index) index->emplace(hosted.get(), seen.size());
     seen.push_back(Seen{hosted, texture, state});
     return seen.size() - 1;
   };
@@ -248,7 +341,8 @@ void mips_send(Host& host, u64 number) {
   auto sent = [&]() -> std::expected<void, WinError> {
     std::vector<Transition> barriers;
     auto flush = [&] {
-      if (!barriers.empty()) t().transitions(list.get(), std::exchange(barriers, {}));
+      if (!barriers.empty()) t().transitions(list.get(), barriers);
+      barriers.clear();
     };
     for (const mips::Op& op : ops) {
       switch (op.kind) {

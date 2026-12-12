@@ -259,6 +259,11 @@ Span32 constant_span(const std::vector<u32>* prev, std::span<const u32> next) {
 
 // ---- Picks ----
 
+namespace {
+void index_watch(Picks& picks, const std::pair<u64, u64>& watch);
+void unindex_watch(Picks& picks, const std::pair<u64, u64>& watch);
+}  // namespace
+
 std::optional<Picked> Picks::take(u32 slot) {
   const auto it = slots.find(slot);
   if (it == slots.end()) return std::nullopt;
@@ -276,13 +281,28 @@ std::optional<Picked> Picks::take(u32 slot) {
           if (e->second == 0) m->erase(e);
         }
       }
-      if (span.from.empty()) spans.erase(s);
+      if (span.from.empty()) {
+        spans.erase(s);
+        spans_dirty = true;
+      } else {
+        if (span.from.find(was.copy->from) == span.from.end() && was.copy->from == span.min_from) {
+          span.min_from = span.from.begin()->first;
+          spans_dirty = true;
+        }
+        if (span.to.find(was.copy->to) == span.to.end() && was.copy->to == span.max_to) {
+          span.max_to = span.to.rbegin()->first;
+          spans_dirty = true;
+        }
+      }
       views -= 1;
     }
   }
   if (const auto w = by_watch.find(was.watch); w != by_watch.end()) {
     w->second.erase(slot);
-    if (w->second.empty()) by_watch.erase(w);
+    if (w->second.empty()) {
+      unindex_watch(*this, was.watch);
+      by_watch.erase(w);
+    }
   }
   return was;
 }
@@ -292,13 +312,107 @@ void Picks::put(u32 slot, Picked picked) {
   if (picked.copy) {
     const usize key = reinterpret_cast<usize>(picked.copy->shadow.get());
     auto [s, fresh] = spans.try_emplace(key);
-    if (fresh) s->second.shadow = picked.copy->shadow;
+    if (fresh) {
+      s->second.shadow = picked.copy->shadow;
+      s->second.min_from = picked.copy->from;
+      s->second.max_to = picked.copy->to;
+      spans_dirty = true;
+    } else {
+      if (picked.copy->from < s->second.min_from) {
+        s->second.min_from = picked.copy->from;
+        spans_dirty = true;
+      }
+      if (picked.copy->to > s->second.max_to) {
+        s->second.max_to = picked.copy->to;
+        spans_dirty = true;
+      }
+    }
     s->second.from[picked.copy->from] += 1;
     s->second.to[picked.copy->to] += 1;
     views += 1;
   }
-  by_watch[picked.watch].insert(slot);
+  auto [watch, fresh] = by_watch.try_emplace(picked.watch);
+  if (fresh) index_watch(*this, picked.watch);
+  watch->second.insert(slot);
   slots.insert_or_assign(slot, std::move(picked));
+}
+
+namespace {
+void index_watch(Picks& picks, const std::pair<u64, u64>& watch) {
+  const auto [from, to] = watch;
+  if (to <= from) return;
+  const u64 first = from / Picks::kWatchBucketBytes;
+  const u64 last = (to - 1) / Picks::kWatchBucketBytes;
+  if (last - first + 1 > Picks::kWatchBucketLimit) {
+    picks.broad_watches.insert(watch);
+    return;
+  }
+  for (u64 bucket = first;; ++bucket) {
+    picks.watch_buckets[bucket].insert(watch);
+    if (bucket == last) break;
+  }
+}
+
+void unindex_watch(Picks& picks, const std::pair<u64, u64>& watch) {
+  const auto [from, to] = watch;
+  if (to <= from) return;
+  const u64 first = from / Picks::kWatchBucketBytes;
+  const u64 last = (to - 1) / Picks::kWatchBucketBytes;
+  if (last - first + 1 > Picks::kWatchBucketLimit) {
+    picks.broad_watches.erase(watch);
+    return;
+  }
+  for (u64 bucket = first;; ++bucket) {
+    if (auto found = picks.watch_buckets.find(bucket); found != picks.watch_buckets.end()) {
+      found->second.erase(watch);
+      if (found->second.empty()) picks.watch_buckets.erase(found);
+    }
+    if (bucket == last) break;
+  }
+}
+
+bool same_pick(const Picked& a, const Picked& b) noexcept {
+  if (a.watch != b.watch || a.entry != b.entry || a.copy.has_value() != b.copy.has_value()) return false;
+  if (!a.copy) return true;
+  return a.copy->shadow.get() == b.copy->shadow.get() && a.copy->from == b.copy->from && a.copy->to == b.copy->to;
+}
+}  // namespace
+
+void Picks::update(u32 slot, std::optional<Picked> picked) {
+  const auto current = slots.find(slot);
+  if (current == slots.end() && !picked) return;
+  if (current != slots.end() && picked && same_pick(current->second, *picked)) return;
+  (void)take(slot);
+  if (picked) put(slot, std::move(*picked));
+}
+
+std::vector<u32> Picks::slots_meeting(std::span<const std::pair<u64, u64>> ranges) const {
+  std::set<std::pair<u64, u64>> candidates;
+  for (const auto& watch : broad_watches)
+    if (meets(ranges, watch)) candidates.insert(watch);
+  for (const auto& [from, to] : ranges) {
+    if (to <= from) continue;
+    const u64 first = from / kWatchBucketBytes;
+    const u64 last = (to - 1) / kWatchBucketBytes;
+    if (last - first + 1 > kWatchBucketLimit) {
+      std::vector<u32> all;
+      for (const auto& [watch, at] : by_watch)
+        if (watch.first < watch.second && meets(ranges, watch)) all.insert(all.end(), at.begin(), at.end());
+      return all;
+    }
+    for (u64 bucket = first;; ++bucket) {
+      if (const auto found = watch_buckets.find(bucket); found != watch_buckets.end())
+        for (const auto& watch : found->second)
+          if (watch.first < to && from < watch.second) candidates.insert(watch);
+      if (bucket == last) break;
+    }
+  }
+  std::vector<u32> out;
+  for (const auto& watch : candidates) {
+    if (const auto found = by_watch.find(watch); found != by_watch.end())
+      out.insert(out.end(), found->second.begin(), found->second.end());
+  }
+  return out;
 }
 
 namespace {

@@ -117,7 +117,8 @@ void set_texsend_calls(const TexSendCalls& calls) noexcept;
 void texture_send(Host& host, u64 number);
 // Host::texture_drain: the slots of released textures lingered, one list copying the drain's uploads (each texture
 // to the copy state once and to the shader-read state once), the upload buffers held until `number` has finished,
-// the title slots made.
+// the title slots made (serial by default, optionally split across worker threads with
+// LARP_PARALLEL_MIRRORS=1).
 void texture_drain(Host& host, u64 number, texevents::Drained drained);
 // Host::mips_send: the mip handles' uploads and card copies in one list, in the order queued, every texture left in
 // its resting state; the handles' slots made again behind them.

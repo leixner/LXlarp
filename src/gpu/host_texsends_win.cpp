@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <d3d12.h>
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,6 +73,12 @@ TexSendCalls real_texsend_calls() noexcept {
     barriers::record_textures(list, b);
   };
   c.transitions = [](ID3D12GraphicsCommandList* list, std::span<const Transition> barriers) {
+    if (barriers.size() <= 8) {
+      std::array<D3D12_RESOURCE_BARRIER, 8> local;
+      for (usize i = 0; i < barriers.size(); ++i) local[i] = transition(barriers[i]);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), local.data());
+      return;
+    }
     std::vector<D3D12_RESOURCE_BARRIER> b;
     b.reserve(barriers.size());
     for (const Transition& t : barriers) b.push_back(transition(t));

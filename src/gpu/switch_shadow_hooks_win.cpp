@@ -108,6 +108,11 @@ void fill_switch_shadow_hooks() {
     const auto [start, len] = fed->span();
     return heapfeed::fill(fed, start, len, buffer_of(*fed));
   };
+  lookup.feed_direct = [](const shadow::ShadowRef& fed, u8* data) {
+    if (!fed || !data) return false;
+    const auto [start, len] = fed->span();
+    return heapfeed::fill(fed, start, len, buffer_of(*fed), data);
+  };
   lookup.pool_hold = [](const shadow::HostRef& buffer, void* heap) {
     return buffer != nullptr &&
            poolheap::hold(static_cast<ID3D12Resource*>(buffer.get()), static_cast<ID3D12Heap*>(heap));

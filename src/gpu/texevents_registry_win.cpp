@@ -1189,6 +1189,7 @@ std::optional<Drained> take() {
     std::vector<std::shared_ptr<Late>> late;
     {
       const std::lock_guard lock(g_queue_mu);
+      if (g_queue.uploads.empty() && g_queue.mirrors.empty() && g_queue.unbind.empty()) return std::nullopt;
       for (const Pending& p : g_queue.uploads)
         if (unread(p)) late.push_back(p.late);
     }

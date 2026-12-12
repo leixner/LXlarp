@@ -512,6 +512,7 @@ int run(const RunArgs& args) {
     // The ray-tracing structure builder's imports (imports.h).
     if (const auto e = imports::bvh_builder(*image, hash, &title_hooks::bvh_memory)) return failed(*e);
     // ---- hooks.cpp, pieces.cpp, copyback.cpp (apps/larp/hooks.h) ----
+    title_hooks::fence_wait(hash, base);
     title_hooks::constant_uploads(hash, base);
     title_hooks::audio_mix_unlock(hash, base);
     title_hooks::spatial_audio_init(hash, base);

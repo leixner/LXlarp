@@ -119,6 +119,26 @@ TEST(gpu_shadow_lookup_mirrored_copy_goes_on_the_card) {
   done();
 }
 
+TEST(gpu_shadow_direct_owned_upload_skips_staging_and_excludes_readback) {
+  for (const bool readback : {false, true}) {
+    fresh();
+    auto h = sh::lookup_hooks();
+    h.in_taken = [](usize, usize) { return true; };
+    h.mapped_owned = [](u64 bytes) { return sh::Made{std::make_shared<int>(4), memory(bytes)}; };
+    if (readback) h.readback_of = [](usize, usize) -> std::shared_ptr<void> { return std::make_shared<int>(5); };
+    sh::set_lookup_hooks(h);
+    constexpr u64 start = 0x40000000, len = 0x3000;
+    sh::register_buffer(1, start, len);
+    const auto copy = sh::find(start, 16);
+    REQUIRE(copy != nullptr);
+    CK((copy->direct_upload != nullptr) == !readback);
+    sh::owned_upload(copy, sh::Upload::Written);
+    CK(sh::owned_sends_waiting() == readback);
+    if (!readback && copy->direct_upload) CK(copy->direct_upload[0] == 0x5a && copy->direct_upload[len - 1] == 0x5a);
+    done();
+  }
+}
+
 TEST(gpu_shadow_lookup_owned_upload_queues_one_send) {
   fresh();
   constexpr u64 kStart = 0x4000'0000, kLen = 0x3000;

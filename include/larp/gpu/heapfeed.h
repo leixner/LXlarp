@@ -119,7 +119,10 @@ void trim_uploads(u64 finished, u64 now);
 // if another fill came first what was made is dropped with the lock let go.
 // False if no upload memory could be had for it (the heap is then not fed),
 // or if another fill came first.
-[[nodiscard]] bool fill(const Shadow& shadow, u64 start, u64 len, ID3D12Resource* buffer);
+// Optional CPU mapping of the fed card buffer. When supplied, the initial
+// heap and later announcements are copied directly into it.
+[[nodiscard]] bool fill(const Shadow& shadow, u64 start, u64 len, ID3D12Resource* buffer,
+                        u8* mapped = nullptr);
 // The fed heap, if it holds title memory [start, start + len): another
 // title buffer inside the heap's shares its copy. Takes no lock.
 [[nodiscard]] Shadow holding(u64 start, u64 len);

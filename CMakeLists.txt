@@ -210,6 +210,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/perf_flags_win.cpp>
   src/gpu/pix.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/queue_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/gpu/submit_ahead.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/list_win.cpp>
   src/gpu/query.cpp
   src/gpu/formats.cpp
@@ -450,6 +451,15 @@ target_sources(larp_gpu PRIVATE src/gpu/mfg.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/ffx_win.cpp>
   )  # larp_gpu: presentation
 # The overlay's text beyond its own font and the small performance panel are drawn with GDI; F9 is polled.
+option(LXLARP_GPU_LTCG "Enable MSVC link-time optimization for GPU recording and submission" OFF)
+if(LXLARP_GPU_LTCG AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  set_source_files_properties(
+    src/gpu/draw.cpp src/gpu/host_submit.cpp src/gpu/host_texsends.cpp
+    src/gpu/host_texsends_win.cpp src/gpu/queue_win.cpp src/gpu/submit_ahead.cpp
+    PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:/GL>")
+  set_property(TARGET larp_gpu APPEND PROPERTY STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:/LTCG>")
+  target_link_options(larp_gpu INTERFACE "$<$<CONFIG:Release,RelWithDebInfo>:/LTCG;/INCREMENTAL:NO>")
+endif()
 target_link_libraries(larp_gpu PUBLIC $<$<PLATFORM_ID:Windows>:gdi32> $<$<PLATFORM_ID:Windows>:user32>)
 
 # finals.rs and streamed.rs.
@@ -783,6 +793,7 @@ if(LARP_TESTS)
     tests/unit/gpu/residency_test.cpp
     tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
+    tests/unit/gpu/submit_ahead_test.cpp
     tests/unit/gpu/list_test.cpp
     tests/unit/gpu/pipeline_manifest_neo_test.cpp
     tests/unit/gpu/pipeline_test.cpp

@@ -14,6 +14,7 @@
 #include "larp/gpu/device.h"
 #include "larp/gpu/fence.h"
 #include "larp/gpu/queue.h"
+#include "larp/gpu/submit_ahead.h"
 
 using namespace larp;
 namespace ob = larp::gpu::object;
@@ -43,6 +44,10 @@ ob::This make_queue(u32 kind) {
   return q;
 }
 u32 let_go(ob::This o) { return at<Release>(o, 2)(o); }
+u32 refs(ob::This o) {
+  ob::add_ref(o);
+  return let_go(o);
+}
 
 // What the stand-in host and lists were asked, in order (the watcher's
 // thread asks too).
@@ -282,6 +287,38 @@ TEST(gpu_queue_waits_for_fences) {
   CHECK((waited.size() == 5 && qu::release_waited() == std::array<u64, 5>{}));
   CHECK(let_go(f) == 0 && let_go(g) == 0);
   fe::set_fence_hooks({});
+}
+
+TEST(gpu_queue_async_graphics_orders_signal_after_batch) {
+  gpu::device::detail::reset_newer();
+  qu::install();
+  const auto saved = qu::queue_hooks();
+  g_host = true;
+  g_late = true;
+  g_late_signal = true;
+  qu::set_queue_hooks(fake_hooks());
+  const ob::This q = make_queue(0), fence = make_fence(0);
+  REQUIRE(q && fence);
+  FakeList a('A');
+  const ob::This lists[] = {&a.header};
+  take_log();
+  at<Execute>(q, 10)(q, 1, lists);
+  a.name = 'Z';  // The worker must only use its detached copy.
+  CHECK(at<Signal>(q, 14)(q, fence, 8) == ob::kOk);
+  gpu::submit_ahead::drain();
+  const auto log = take_log();
+  CHECK(refs(fence) == 1);
+  CHECK(gpu::submit_ahead::take_signal_count() == (gpu::submit_ahead::async_signal_enabled() ? 1u : 0u));
+  if (gpu::submit_ahead::enabled()) {
+    CHECK(logged(log, {"submitted A", "late A kind 0 after 0,0", "late signal 8"}));
+  } else {
+    CHECK(logged(log, {"late A kind 0 after 0,0", "submitted A", "late signal 8"}));
+  }
+  let_go(q);
+  let_go(fence);
+  g_late_signal = false;
+  g_late = false;
+  qu::set_queue_hooks(saved);
 }
 
 TEST(gpu_queue_submissions_cut_at_value_waits) {
@@ -595,10 +632,6 @@ qu::QueueHooks pix_host_hooks() {
 using Marker = void (*)(ob::This, u32, const void*, u32);
 void marker(ob::This q, usize slot, const char* name) {
   at<Marker>(q, slot)(q, 0, name, static_cast<u32>(std::strlen(name)));
-}
-u32 refs(ob::This o) {
-  ob::add_ref(o);
-  return let_go(o);
 }
 }  // namespace
 

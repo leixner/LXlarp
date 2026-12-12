@@ -29,6 +29,10 @@ $pkg = "$work\archive\LXlarp"
 Move-Item -LiteralPath "$work\driver\src\target\shader-replace" -Destination "$pkg\bin"
 Copy-Item -LiteralPath "$Bin\LXlarp.exe","$root\LICENSE","$root\THIRD-PARTY-NOTICES.md" -Destination $pkg
 Copy-Item -LiteralPath "$Bin\larp.exe" -Destination "$pkg\bin"
+# Ship the driving profile without the diagnostic timers.
+Get-Content -LiteralPath "$root\tools\perf-homie\optimized.txt" |
+  Where-Object { $_ -cmatch '^LARP_[A-Z0-9_]+=1$' -and $_ -cne 'LARP_SUBMIT_TIMES=1' } |
+  Set-Content -LiteralPath "$pkg\bin\neo-switches.txt" -Encoding ascii
 foreach ($file in 'README.txt','runtime.json','setup-runtime.ps1','options.ini','configure.cmd') {
   Copy-Item -LiteralPath "$root\packaging\$file" -Destination $pkg
 }

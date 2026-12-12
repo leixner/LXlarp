@@ -6,6 +6,7 @@
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/draw.h"
+#include "larp/gpu/submit_profile.h"
 #include "larp/gpu/framewaits.h"
 #include "larp/gpu/heapfeed.h"
 #include "larp/gpu/host_list.h"
@@ -52,7 +53,7 @@ void install() noexcept {
   {
     // framewaits' table is cardzones' entry alone.
     framewaits::FramewaitsHooks f;
-    f.cardzones_times = [] { return times(); };
+    f.cardzones_times = [] { return times() || submit_profile::enabled(); };
     framewaits::set_framewaits_hooks(f);
   }
   {

@@ -95,6 +95,8 @@ TEST(gpu_meter_wiring_sides) {
   c.side(gh::Side::PipelineGameplayFrames, 60);
   c.side(gh::Side::PipelineNonGameplayWindow, 0);
   c.side(gh::Side::SlotfreeLine, 60);
+  c.side(gh::Side::CardzonesFrame, 0);
+  c.side(gh::Side::CardzonesReport, 0);
   c.side(gh::Side::EveryReport, 0);
   CK(true);
 }

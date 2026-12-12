@@ -722,7 +722,6 @@ class HostHeap {
   HostHeap() = default;
   void fill_null(i32 kind, u32 total) const;
   void unmake(u32 index) const;
-  [[nodiscard]] std::mutex& made_lock(u32 index) const noexcept;
   void note_buffer(u32 index, const View* view) const;
   [[nodiscard]] bool held_by_lists(u32 index) const noexcept { return index >= count_; }
   void keep(u32 index, Kept resource) const;
@@ -752,6 +751,7 @@ class HostHeap {
   // threads do not all wait on one lock. A slot's lock is held by every
   // making of it from the read of the record to the end of its judgement.
   struct MadeStripe;
+  bool draw_hits_ = false;
   Stripes stripes_{0, 0};
   std::unique_ptr<MadeStripe[]> made_locks_;
   std::unique_ptr<std::atomic<u64>[]> made_;

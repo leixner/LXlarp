@@ -16,6 +16,8 @@
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
+#include "larp/gpu/submit_profile.h"
+#include "larp/gpu/framewaits.h"
 #include "larp/gpu/heapfeed.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
@@ -121,9 +123,15 @@ u64 meter_take(Gauge g) {
 }
 
 void meter_side(Side which, f64 frames) {
+  // The shared meter's CardzonesReport carries no frame count. Track
+  // profiling windows here, leaving the portable meter contract intact.
+  static std::atomic<u64> submit_frames{0};
   switch (which) {
     case Side::OverlayFrame: overlay::perf::frame(); break;
-    case Side::CardzonesFrame: cardzones::frame(); break;
+    case Side::CardzonesFrame:
+      if (submit_profile::enabled()) submit_frames.fetch_add(1, kRelaxed);
+      cardzones::frame();
+      break;
     case Side::LateLine: late_line(frames); break;
     case Side::HostmemSecond: hostmem::second(); break;
     case Side::HeapfeedLine: heapfeed::line(frames); break;
@@ -136,7 +144,14 @@ void meter_side(Side which, f64 frames) {
     case Side::MadeLog: made::log(frames); break;
     case Side::AllocatorsLog: allocators::log(frames); break;
     case Side::ReflexLine: reflex::line(); break;
-    case Side::CardzonesReport: cardzones::report(); break;
+    case Side::CardzonesReport:
+      if (submit_profile::enabled()) frames = static_cast<f64>(submit_frames.exchange(0, kRelaxed));
+      if (submit_profile::enabled() && frames > 0) {
+        submit_profile::report(frames);
+        if (!cardzones::times()) framewaits::report(frames);
+      }
+      cardzones::report();
+      break;
     case Side::MemoryLine: shadow::memory_line(); break;
     case Side::EveryReport:
       if (void (*const report)() = every_report()) report();

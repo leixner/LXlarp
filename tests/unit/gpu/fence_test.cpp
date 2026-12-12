@@ -8,6 +8,7 @@
 #include "check.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/fence.h"
+#include "larp/gpu/title_wait.h"
 #include "larp/gpu/signature.h"
 
 using namespace larp;
@@ -25,6 +26,24 @@ std::atomic<int> g_held{0}, g_settled{0};
 std::atomic<u64> g_reached{0};
 ob::This g_settle_fence = nullptr;
 }  // namespace
+
+TEST(gpu_title_wait_wrap_timeout_and_fallback) {
+  using fe::WaitResult;
+  CHECK(fe::title_reached(0, (u64{1} << 56) - 1));
+  CHECK(!fe::title_reached((u64{1} << 56) - 1, 0));
+  CHECK(!fe::title_reached(~u64{0}, 0));
+  CHECK(fe::try_title_wait(nullptr, 1) == WaitResult::Fallback);
+  CHECK(fe::try_title_wait(gpu::device::device(), 1) == WaitResult::Fallback);
+  ob::This f = nullptr;
+  REQUIRE(fe::create(nullptr, 5, 0, &fe::kFenceIids[0], &f) == ob::kOk);
+  CHECK(fe::try_title_wait(f, 5) == WaitResult::Ready);
+  CHECK(fe::try_title_wait(f, 6) == WaitResult::Fallback);
+  fe::set(f, 6);
+  CHECK(fe::try_title_wait(f, 6) == WaitResult::Ready);
+  fe::set(f, ~u64{0});
+  CHECK(fe::try_title_wait(f, 7) == WaitResult::Fallback);
+  at<u32 (*)(ob::This)>(f, 2)(f);
+}
 
 TEST(gpu_fence_values_events_and_signals) {
   const ob::This dev = gpu::device::device();

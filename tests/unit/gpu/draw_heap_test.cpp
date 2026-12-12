@@ -165,3 +165,84 @@ TEST(draw_heap_heap_buffers) {
     dr::heap_picks().erase(Fake::host_key(f.host_heap));
   }
 }
+
+TEST(draw_heap_picks_skip_unchanged_slots_and_cache_spans) {
+  Fake f;
+  dr::Picks picks;
+  const auto shadow = f.copies[0];
+  dr::Picked first{dr::PickedCopy{shadow, 0x1100, 0x1180}, {0x4000, 0x4100}, 7};
+  picks.update(1, first);
+  CK(picks.slots.size() == 1u && picks.views == 1u && picks.spans_dirty);
+  const auto initial = picks.published_spans([&](const auto& a, const auto& b) {
+    return std::get<1>(a) < std::get<1>(b);
+  });
+  CK(initial->size() == 1u);
+  CK(std::get<1>((*initial)[0]) == 0x1100u && std::get<2>((*initial)[0]) == 0x1180u);
+  CK(!picks.spans_dirty);
+
+  // An identical mirror result leaves all indexes and the published snapshot untouched.
+  picks.update(1, first);
+  CK(picks.slots.size() == 1u && picks.views == 1u && !picks.spans_dirty);
+  CK(picks.published_spans([](const auto&, const auto&) { return false; }) == initial);
+
+  // An interior range changes its counts but not the published outer span.
+  auto interior = first;
+  interior.copy->from = 0x1120;
+  interior.copy->to = 0x1160;
+  picks.update(2, interior);
+  CK(picks.views == 2u && !picks.spans_dirty);
+  CK(picks.published_spans([](const auto&, const auto&) { return false; }) == initial);
+
+  // Expanding and then removing an outer endpoint rebuilds an immutable snapshot.
+  auto expanded = interior;
+  expanded.copy->from = 0x1080;
+  picks.update(2, expanded);
+  CK(picks.spans_dirty);
+  const auto wider = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(wider != initial && std::get<1>((*wider)[0]) == 0x1080u);
+  picks.update(2, std::nullopt);
+  const auto restored = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(*restored == *initial && restored != wider);
+  picks.update(1, std::nullopt);
+  CK(picks.slots.empty() && picks.views == 0u && picks.spans_dirty);
+  const auto empty = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(empty->empty() && empty != wider && std::get<1>((*wider)[0]) == 0x1080u);
+}
+
+TEST(draw_heap_picks_index_changed_ranges) {
+  dr::Picks picks;
+  const u64 bucket = dr::Picks::kWatchBucketBytes;
+  auto add = [&](u32 slot, u64 from, u64 to) {
+    picks.update(slot, dr::Picked{std::nullopt, {from, to}, std::nullopt});
+  };
+  add(1, 0x100, 0x180);                         // same bucket
+  add(2, bucket - 8, bucket + 8);               // straddles a bucket edge
+  add(3, 2 * bucket, 2 * bucket + 0x100);       // neighboring bucket
+  add(4, 0x100, 0x180);                         // duplicate watch, distinct slot
+  add(5, 4 * bucket, 9 * bucket + 1);           // broad watch fallback
+  add(6, 8 * bucket, 8 * bucket);               // empty watch is never a match
+
+  const std::array edge{std::pair<u64, u64>{0x180, 0x200}};
+  CK(picks.slots_meeting(edge).empty());  // half-open edge only
+  const std::array overlap{std::pair<u64, u64>{bucket - 4, bucket + 4},
+                           std::pair<u64, u64>{bucket + 2, bucket + 12}};
+  const auto found = picks.slots_meeting(overlap);
+  CK(found.size() == 1u && found[0] == 2u);  // overlapping changes still return a slot once
+
+  const std::array broad_query{std::pair<u64, u64>{5 * bucket, 5 * bucket + 1}};
+  const auto broad = picks.slots_meeting(broad_query);
+  CK(broad.size() == 1u && broad[0] == 5u);
+  const std::array large_query{std::pair<u64, u64>{0, 8 * bucket}};
+  const auto large = picks.slots_meeting(large_query);  // >4 buckets uses exact-filtered full fallback
+  CK((std::set<u32>(large.begin(), large.end()) == std::set<u32>{1, 2, 3, 4, 5}));
+
+  picks.update(1, std::nullopt);
+  picks.update(4, std::nullopt);
+  const std::array removed_watch{std::pair<u64, u64>{0x100, 0x180}};
+  CK(picks.slots_meeting(removed_watch).empty());
+  picks.update(5, std::nullopt);
+  CK(picks.broad_watches.empty() && picks.slots_meeting(broad_query).empty());
+  CK(picks.watch_buckets.at(0).size() == 1);
+  picks.update(2, std::nullopt);
+  CK(picks.watch_buckets.find(0) == picks.watch_buckets.end());
+}

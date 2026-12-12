@@ -1,0 +1,60 @@
+#pragma once
+
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+#include "larp/core/base.h"
+
+namespace larp::gpu::submit_ahead {
+
+// The caller also checks that the current host supports late submissions.
+[[nodiscard]] bool enabled() noexcept;
+[[nodiscard]] bool async_signal_enabled() noexcept;
+[[nodiscard]] bool ready() noexcept;
+[[nodiscard]] u64 take_count() noexcept;
+[[nodiscard]] u64 take_signal_count() noexcept;
+void drain() noexcept;
+void push(std::function<void()> work);
+[[nodiscard]] bool try_push_signal(std::function<void()> work);
+
+namespace detail {
+
+[[nodiscard]] constexpr bool eligible(u32 queue_kind, bool queue_empty, bool wait_free, bool can_detach,
+                                      bool can_submit_late) noexcept {
+  return queue_kind == 0 && queue_empty && wait_free && can_detach && can_submit_late;
+}
+
+[[nodiscard]] constexpr bool signal_eligible(u32 queue_kind, bool queue_empty, bool late,
+                                              bool worker_ready) noexcept {
+  return queue_kind == 0 && queue_empty && late && worker_ready;
+}
+
+// Bounded, single-worker FIFO. Production leaks one for process lifetime so
+// the worker can never race static destruction during shutdown.
+class Line {
+ public:
+  explicit Line(usize capacity = 64);
+  Line(const Line&) = delete;
+  Line& operator=(const Line&) = delete;
+  ~Line();
+  [[nodiscard]] bool busy();
+  void push(std::function<void()> work);
+  [[nodiscard]] bool try_push(std::function<void()> work);
+  void drain();
+
+ private:
+  void run();
+  const usize capacity_;
+  std::mutex mutex_;
+  std::condition_variable given_, ran_;
+  std::deque<std::function<void()>> queue_;
+  u64 pushed_ = 0, done_ = 0;
+  bool stopping_ = false;
+  std::thread worker_;
+};
+
+}  // namespace detail
+}  // namespace larp::gpu::submit_ahead

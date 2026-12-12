@@ -9,9 +9,11 @@
 #include <windows.h>
 #include <unknwn.h>
 
+#include <atomic>
 #include <format>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,6 +34,11 @@ namespace mips = larp::gpu::mips;
 namespace {
 
 std::vector<std::string> g_said;
+std::atomic<u32> g_mirror_calls{0};
+std::atomic<u32> g_mirror_active{0};
+std::atomic<u32> g_mirror_max_active{0};
+std::array<std::atomic<u32>, 32> g_mirror_handle_counts{};
+bool g_mirror_parallel_test = false;
 int g_next = 1;
 bool g_no_list = false;
 int g_card_works = 0;
@@ -148,7 +155,20 @@ ho::TexSendCalls texsends() {
   c.upload_copies = [](const te::Upload&) -> std::optional<std::vector<std::pair<u32, ho::Footprint>>> {
     return std::vector<std::pair<u32, ho::Footprint>>{{0, ho::Footprint{}}};
   };
-  c.mirror_now = [](u64 handle) { say(std::format("mirror {}", handle)); };
+  c.mirror_now = [](u64 handle) {
+    if (!g_mirror_parallel_test) {
+      say(std::format("mirror {}", handle));
+      return;
+    }
+    const u32 active = g_mirror_active.fetch_add(1) + 1;
+    u32 maximum = g_mirror_max_active.load();
+    while (maximum < active && !g_mirror_max_active.compare_exchange_weak(maximum, active)) {
+    }
+    Sleep(1);
+    g_mirror_handle_counts[(handle - 1) % g_mirror_handle_counts.size()].fetch_add(1);
+    g_mirror_calls.fetch_add(1);
+    g_mirror_active.fetch_sub(1);
+  };
   c.unmake_shown = [](u64 handle, ID3D12Resource* t) {
     say(std::format("unmake {} {}", handle, name(t)));
     return true;
@@ -249,6 +269,30 @@ TEST(gpu_host_texsends_mips_one_list) {
   });
 }
 
+TEST(gpu_host_texsends_mips_index_preserves_first_use) {
+  g_no_list = false;
+  with_stand_ins([](ho::Host& host) {
+    std::vector<std::string> names(24);
+    std::vector<FakeHosted> textures(24);
+    std::string expected = "barriers L1";
+    for (usize i = 0; i < textures.size(); ++i) {
+      names[i] = std::format("M{}", i);
+      textures[i] = FakeHosted{&names[i], false, 0xc0};
+      expected += " " + names[i] + ":400>c0";
+    }
+    for (usize i = 0; i < 48; ++i) {
+      mips::Op shows;
+      shows.kind = mips::Op::Kind::Shows;
+      shows.handle = i + 1;
+      shows.into = hosted(textures[i % textures.size()]);
+      g_ops.push_back(std::move(shows));
+    }
+    ho::mips_send(host, 7);
+    CK(g_said.size() > 2 && g_said[1] == expected && g_said[2] == "execute G L1");
+    for (const auto& texture : textures) CK(texture.ready);
+  });
+}
+
 TEST(gpu_host_texsends_drain_and_linger) {
   g_no_list = false;
   g_h1.ready = true;
@@ -272,6 +316,32 @@ TEST(gpu_host_texsends_drain_and_linger) {
                                        "unmake 9 T2",        "nulled"};
     CK(g_said == want);
   });
+}
+
+TEST(gpu_host_texsends_mirrors_parallel_and_complete_before_return) {
+  if (std::thread::hardware_concurrency() < 2) {
+    std::printf("  (one logical processor: parallel mirrors use the serial path)\n");
+    return;
+  }
+  g_mirror_calls.store(0);
+  g_mirror_active.store(0);
+  g_mirror_max_active.store(0);
+  for (auto& count : g_mirror_handle_counts) count.store(0);
+  g_mirror_parallel_test = true;
+  char previous[64]{};
+  const DWORD size = GetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", previous, sizeof previous);
+  SetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", "1");
+  with_stand_ins([](ho::Host& host) {
+    te::Drained drained;
+    for (u64 i = 0; i < 64; ++i) drained.mirrors.push_back(1 + i % 32);
+    ho::texture_drain(host, 3, std::move(drained));
+  });
+  g_mirror_parallel_test = false;
+  SetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", size && size < sizeof previous ? previous : nullptr);
+  CK(g_mirror_calls.load() == 64u);
+  CK(g_mirror_active.load() == 0u);
+  CK(g_mirror_max_active.load() > 1u);
+  for (const auto& count : g_mirror_handle_counts) CK(count.load() == 2u);
 }
 
 TEST(gpu_host_texsends_objects_and_no_list) {

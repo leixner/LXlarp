@@ -226,10 +226,32 @@ TEST(gpu_descriptor_host_sampler_heap_on_the_host) {
   CK(heap->mirror_by(0, start, dh::By::Write) == ds::View(ds::Sampler{plain}));
   CK(heap->mirror(0, start, true) == ds::View(ds::Sampler{plain}));
   CK(heap->mirror_by(1, start + 16, dh::By::Write) == ds::View(ds::ConsoleSampler{console}));
+  // Draw hits, a replacement at the same slot and a forced remake.
+  for (int pass = 0; pass < 3; ++pass) {
+    CK(heap->mirror_by(0, start, dh::By::Draw) == ds::View(ds::Sampler{plain}));
+    plain[1] = plain[1] == 3 ? 1 : 3;
+    at<void (*)(ob::This, const std::array<u32, 13>*, u64)>(dev, 22)(dev, &plain, start);
+    CK(heap->mirror_by(0, start, dh::By::Draw) == ds::View(ds::Sampler{plain}));
+    heap->remake(0, start, dh::By::Draw);
+  }
+  // A remake keeps the same key. Concurrent readers must still see the
+  // correct record, whether they hit the snapshot or take the stripe lock.
+  std::barrier start_race(2);
+  std::thread remakes([&] {
+    start_race.arrive_and_wait();
+    for (int i = 0; i < 512; ++i) heap->remake(0, start, dh::By::Draw);
+  });
+  start_race.arrive_and_wait();
+  bool matched = true;
+  for (int i = 0; i < 1024; ++i)
+    matched &= heap->mirror_by(0, start, dh::By::Draw) == ds::View(ds::Sampler{plain});
+  remakes.join();
+  CK(matched);
   // A slot never written reads nothing; one past the heap is not made.
   CK(!heap->mirror_by(2, start + 32, dh::By::Write) && !heap->mirror_by(8, start, dh::By::Write));
   // The record goes: the slot is a plain sampler again.
   std::memset(reinterpret_cast<void*>(start), 0, 12);
+  CK(!heap->mirror_by(0, start, dh::By::Draw));
   CK(!heap->mirror_by(0, start, dh::By::Write) && !heap->keeps(0) && !heap->keeps(99));
   heap->remake(1, start + 16, dh::By::Draw);
   heap->make_null(1);

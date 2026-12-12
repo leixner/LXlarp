@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/submit_profile.h"
 #include "larp/gpu/host_retire.h"
 
 using namespace larp;
@@ -240,4 +241,20 @@ TEST(gpu_host_submit_fill_hooks) {
   ho::fill_submit_hooks();
   CHECK(ho::execute_calls().submit == &ho::submit);
   CHECK(ho::execute_calls().order == order);
+}
+
+TEST(submit_profile_repeated_steps_and_waits) {
+  using namespace larp::gpu::submit_profile;
+  Sample s;
+  s.last = 100;
+  s.advance(Place::Lock, 110);
+  s.advance(Place::Steps, 170);
+  s.advance(Place::Preludes, 185);
+  s.advance(Place::Steps, 200);
+  s.advance(Place::After, 220);
+  CHECK(s.ns[static_cast<usize>(Place::Sweep)] == 10);
+  CHECK(s.ns[static_cast<usize>(Place::Lock)] == 60);
+  CHECK(s.ns[static_cast<usize>(Place::Steps)] == 35);
+  CHECK(s.ns[static_cast<usize>(Place::Preludes)] == 15);
+  CHECK(s.ns[static_cast<usize>(Place::Sync)] == 0);
 }

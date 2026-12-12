@@ -132,11 +132,21 @@ void set_send_calls(const SendCalls& calls) noexcept {
 
 void small_and_heap_send(Host& host, u64 number) {
   std::vector<pieces::CopyUp> pieces = c().pieces_take();
-  std::vector<shadow::OwnedSend> owned_all;
-  if (c().owned_sends_waiting()) owned_all = c().owned_sends(number);
-  std::vector<shadow::OwnedSend> owned;
+  // Reuse the staging vector for ordinary uploads. Only the readbacks
+  // need a second destination, preserving order on both host queues.
   std::vector<shadow::OwnedSend> up;
-  for (shadow::OwnedSend& send : owned_all) (c().copy_readback(send.copy) ? owned : up).push_back(std::move(send));
+  if (c().owned_sends_waiting()) up = c().owned_sends(number);
+  std::vector<shadow::OwnedSend> owned;
+  usize kept = 0;
+  for (usize i = 0; i < up.size(); ++i) {
+    if (c().copy_readback(up[i].copy)) {
+      owned.push_back(std::move(up[i]));
+    } else {
+      if (kept != i) up[kept] = std::move(up[i]);
+      ++kept;
+    }
+  }
+  up.erase(up.begin() + static_cast<std::ptrdiff_t>(kept), up.end());
   std::optional<std::pair<std::vector<heapfeed::Queued>, heapfeed::Kept>> heap;
   if (c().heap_queued()) heap = c().heap_take(number);
   const usize total = pieces.size() + up.size() + (heap ? heap->first.size() : 0);
