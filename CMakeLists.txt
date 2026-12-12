@@ -437,6 +437,7 @@ larp_library(larp_hle
   src/hle/modules/gameinput/stats.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/mouse_win.cpp>
   src/hle/modules/gameinput/controls.cpp
+  src/hle/modules/gameinput/playstation.cpp
   src/hle/modules/gameinput/bound_keys.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/mapmouse_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/mousehook_win.cpp>
@@ -571,6 +572,7 @@ if(LARP_TESTS)
     tests/unit/loader/vehicle_notch_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
+    tests/unit/hle/gameinput_playstation_test.cpp
     tests/unit/hle/hle2_test.cpp
     tests/unit/hle/hle3_test.cpp
     tests/unit/hle/hle4_test.cpp
