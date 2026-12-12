@@ -11,13 +11,52 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "larp/core/log.h"
 #include "larp/gpu/host_cardwork.h"
 #include "larp/gpu/host_removal.h"
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/host_retire.h"
 #include "larp/gpu/host_settle.h"
 #include "larp/gpu/queues.h"
+#include "larp/gpu/submit_profile.h"
 #include "larp/gpu/submitzones.h"
+
+namespace larp::gpu::submit_profile {
+namespace {
+std::array<std::atomic<u64>, kStages> totals{};
+std::atomic<u64> count{0};
+constexpr auto relaxed = std::memory_order_relaxed;
+}  // namespace
+
+bool enabled() noexcept {
+  static const bool active = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_SUBMIT_TIMES", value, sizeof value) == 1 && value[0] == '1';
+  }();
+  return active;
+}
+
+void publish(const Times& ns) noexcept {
+  for (usize i = 0; i < ns.size(); ++i)
+    if (ns[i]) totals[i].fetch_add(ns[i], relaxed);
+  count.fetch_add(1, relaxed);
+}
+
+void report(f64 frames) {
+  if (frames <= 0) return;
+  const auto submissions = count.exchange(0, relaxed);
+  std::string stages;
+  f64 total = 0;
+  for (usize i = 0; i < kStages; ++i) {
+    const f64 ms = static_cast<f64>(totals[i].exchange(0, relaxed)) / 1e6 / frames;
+    total += ms;
+    if (ms > 0) stages += std::format(" {}={:.3f}", submitzones::name(static_cast<Place>(i)), ms);
+  }
+  log_text(Level::Info, "larp_gpu::host",
+           std::format("submit CPU over {:.0f} frames, {:.2f} calls/frame, {:.3f} ms/frame including waits "
+                       "(threads summed){}", frames, static_cast<f64>(submissions) / frames, total, stages));
+}
+}  // namespace larp::gpu::submit_profile
 
 namespace larp::gpu::host {
 
@@ -175,15 +214,16 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   if (!late) queue = queues::kGraphics;
   // The profiler's zones of the stages from here to the return.
   const auto zones = submitzones::submission();
-  submitzones::to(Place::Sweep);
+  submit_profile::Timer timer;
+  timer.to(Place::Sweep);
   k.sweep(host, late);
-  submitzones::to(Place::Lock);
+  timer.to(Place::Lock);
   ActiveGuard active = enter_submit_guard();
   // One submission at a time from preparation to copy-back: snapshots and the ranges shaders write are per host
   // copy, not per submission.
   std::unique_lock lock(host.submitted.lock);
   std::array<u64, 2>& submitted = host.submitted.value;
-  submitzones::to(Place::Plan);
+  timer.to(Place::Plan);
   const bool was_working = k.working(true);
   k.submitting(1, runs.size());
   // Flights in the air (late): a submission that is waited for settles them first, one sent ahead only if preparing
@@ -193,7 +233,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   } else {
     late_plan().planned.clear();
   }
-  submitzones::to(Place::Blocked);
+  timer.to(Place::Blocked);
   if (!late) {
     k.settle(host, submitted, WHY_SYNC);
   } else if (const std::optional<usize> why = k.late_blocked(runs)) {
@@ -205,7 +245,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       k.settle(host, submitted, *why);
     }
   }
-  submitzones::to(Place::Begin);
+  timer.to(Place::Begin);
   const bool behind = late && k.flying();
   // The slots that waited for a texture's host copy, before the lists that may read them run.
   k.make_waiting();
@@ -241,7 +281,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // The time a settle of flights takes inside this preparing: the wait for the card and the copy-back have their own
   // places on the frame line.
   u64 settled = 0;
-  submitzones::to(Place::AskOnce);
+  timer.to(Place::AskOnce);
   // One write-watch asking for everything the submission refreshes: per copy, the span of its refreshed ranges.
   {
     thread_local AskScratch scratch;
@@ -307,7 +347,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
                                      [](const auto& p) { return p.second.kind == Planned::Kind::Wait; });
   for (usize i = 0; i < runs.size(); ++i) {
     const list::HostList& list = *runs[i];
-    submitzones::to(Place::Steps);
+    timer.to(Place::Steps);
     // Fills of this list to be done on the CPU once the flights that write their bytes have landed (fill_late):
     // waited for here, with no list's steps under way.
     if (any_waits) {
@@ -336,7 +376,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       }
     }
     const bool had_deferred = k.run_deferred(list, batch);
-    submitzones::to(Place::Preludes);
+    timer.to(Place::Preludes);
     const list::Repeat repeat = k.repeat(list);
     if (repeat.again && repeat.syncs) {
       if (ID3D12CommandList* sync = k.sync_list(host, number)) {
@@ -374,10 +414,10 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   if (!own) {
     if (ID3D12CommandList* copies = k.copyback_behind(runs, number, noted.moves)) lists.push_back(copies);
   }
-  submitzones::to(Place::Flush);
+  timer.to(Place::Flush);
   k.flush(batch);
   batch_pool = std::move(batch);
-  submitzones::to(Place::Snapshots);
+  timer.to(Place::Snapshots);
   k.ask_once_end();
   // The snapshots of the ranges shaders may write, left for now: the refreshes are done, the lists have not gone to
   // the card.
@@ -393,12 +433,12 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // The pieces' uploads (pieces.h): ahead of everything of this submission (small_and_heap_send's with
   // opt_copy_batch).
   if (!k.opt_copy_batch()) {
-    submitzones::to(Place::PiecesSend);
+    timer.to(Place::PiecesSend);
     k.pieces_send(host, number);
   }
   // Textures of the title's events (texevents.h): their copies ahead of this submission's lists, then the slots the
   // events wrote.
-  submitzones::to(Place::TextureSend);
+  timer.to(Place::TextureSend);
   k.texture_send(host, number);
   // A buffer object a list used under an open write lock: the title wrote the bytes the list reads before it
   // recorded the use, and the close that would send them up has not come or comes later. Its bytes as they are now go
@@ -414,7 +454,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
     }
   }
   // Taken buffers' and buffer objects' bytes: up ahead of everything.
-  submitzones::to(Place::SmallSend);
+  timer.to(Place::SmallSend);
   if (k.opt_copy_batch()) {
     k.small_and_heap_send(host, number);
   } else {
@@ -429,7 +469,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // Tile mappings of reserved buffers (sparse.h): the memory of what the lists of this submission and later ones
   // use, on the graphics queue ahead of them.
   k.sparse_send();
-  submitzones::to(Place::CardBefore);
+  timer.to(Place::CardBefore);
   std::vector<Declared> back = k.declared_writes(runs);
   std::optional<CardPlan> card = k.card_before(host, back, flown);
   if (card && card->check.get() != nullptr) lists.push_back(card->check.get());
@@ -466,7 +506,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       k.compute_lists_no_flights(host, after[queues::kGraphics], setup);
       touch = FlightTouch::pending(std::move(noted), from);
     }
-    submitzones::to(Place::Execute);
+    timer.to(Place::Execute);
     auto signalled = submitzones::host([&] {
       // The compute queue's lists and the relay's fetch go to the queues one at a time (behind_fetch).
       std::unique_lock<std::mutex> one;
@@ -482,7 +522,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       return k.send_groups(host, submitted, queue, lists, ends);
     });
     k.card_sent(host, queue);
-    submitzones::to(Place::After);
+    timer.to(Place::After);
     if (!signalled) {
       k.fail(std::format("a submission sent ahead could not be followed by a signal ({})",
                          error_text(signalled.error())));
@@ -527,7 +567,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
     k.working(was_working);
     return Submitted(std::in_place, std::move(lock), std::move(sent));
   }
-  submitzones::to(Place::Sync);
+  timer.to(Place::Sync);
   k.submitting(2, runs.size());
   // Behind every copy the copy queue was sent so far, as above.
   k.behind_copies(host, queues::kGraphics);

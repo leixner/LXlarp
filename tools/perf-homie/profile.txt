@@ -1,0 +1,10 @@
+# Experimental LXlarp++ driving profile. Drop beside bin/larp.exe.
+LARP_DRAW_VIEW_HITS=1
+LARP_COPY_MEMO=1
+LARP_TEXTURE_AT_CACHE=1
+LARP_DESCRIPTOR_STRIPES=1
+LARP_KEEP_WORLD_LOAD=1
+# Leave the wait budget at its default to avoid extra skipped draws.
+# Opt-in CPU timing and five-second alternation of recording priority.
+LARP_SUBMIT_TIMES=1
+LARP_OPT_RECORD_PRIORITY=ab

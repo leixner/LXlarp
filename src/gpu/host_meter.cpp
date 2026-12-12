@@ -400,7 +400,7 @@ void Meter::frame_at(void* hwnd, i64 now) {
     side(Side::ReflexLine, 0);
     // (upstream-open/0207)
     side(Side::RecordPriorityLine, 0);
-    side(Side::CardzonesReport, 0);
+    side(Side::CardzonesReport, lf);
     side(Side::MemoryLine, 0);
     side(Side::EveryReport, 0);
   }

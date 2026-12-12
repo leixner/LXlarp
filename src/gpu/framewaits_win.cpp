@@ -9,6 +9,7 @@
 #include "larp/gpu/fence.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/queue.h"
+#include "larp/gpu/submit_profile.h"
 
 namespace larp::gpu::framewaits {
 
@@ -37,7 +38,10 @@ bool times() {
 
 // Draws and dispatches recorded, and ExecuteCommandLists begun, in each
 // millisecond after the title's present.
-std::array<std::array<std::atomic<u64>, kSlices>, 2> g_after_present{};
+// Keep the legacy report at 48 bins. Slow frames need a longer window
+// to distinguish recording and submission in the second half of a frame.
+constexpr usize kSubmitSlices = 128;
+std::array<std::array<std::atomic<u64>, kSubmitSlices>, 2> g_after_present{};
 
 // When the title's last present began, in nanoseconds since `now`'s first
 // call.
@@ -123,6 +127,14 @@ u64 micros(Clock::duration d) {
   return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
 }
 
+void log_wait(std::string& line) {
+  constexpr std::string_view tag = "LARP_CARD_TIMES";
+  if (submit_profile::enabled()) {
+    if (const auto pos = line.find(tag); pos != std::string::npos) line.replace(pos, tag.size(), "LARP_SUBMIT_TIMES");
+  }
+  log_text(Level::Info, kModule, line);
+}
+
 void sleeps(f64 frames) {
   std::vector<std::pair<uptr, detail::PlaceSums>> places;
   for (Place& p : g_sleeps) {
@@ -130,7 +142,7 @@ void sleeps(f64 frames) {
     for (usize i = 0; i < 4; ++i) sums[i] = p.sums[i].exchange(0, kRelaxed);
     if (sums[0] > 0) places.emplace_back(p.at.load(kRelaxed), sums);
   }
-  if (const auto line = detail::sleeps_line(std::move(places), frames)) log_text(Level::Info, kModule, *line);
+  if (auto line = detail::sleeps_line(std::move(places), frames)) log_wait(*line);
 }
 
 bool queue_begin(queue::Call what) { return begin(static_cast<Call>(static_cast<u32>(what))); }
@@ -144,7 +156,7 @@ void happened(Then what) {
   const u64 at = now();
   const u64 present = g_present_at.load(kRelaxed);
   const u64 ms = (at > present ? at - present : 0) / 1'000'000;
-  g_after_present[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSlices - 1))].fetch_add(1, kRelaxed);
+  g_after_present[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
 }
 
 bool begin(Call what) {
@@ -229,11 +241,22 @@ void title_sleep(uptr at, u32 ms, void (*sleep)(u32 ms)) {
 
 void report(f64 frames) {
   sleeps(frames);
-  std::array<u64, kSlices> draws{};
-  std::array<u64, kSlices> executes{};
-  for (usize i = 0; i < kSlices; ++i) draws[i] = g_after_present[0][i].exchange(0, kRelaxed);
-  for (usize i = 0; i < kSlices; ++i) executes[i] = g_after_present[1][i].exchange(0, kRelaxed);
-  if (const auto line = detail::slices_line(draws, executes, frames)) log_text(Level::Info, kModule, *line);
+  std::array<u64, kSubmitSlices> draws{};
+  std::array<u64, kSubmitSlices> executes{};
+  const bool extended = submit_profile::enabled();
+  for (usize i = 0; i < kSubmitSlices; ++i) {
+    const usize bin = extended ? i : std::min(i, kSlices - 1);
+    draws[bin] += g_after_present[0][i].exchange(0, kRelaxed);
+    executes[bin] += g_after_present[1][i].exchange(0, kRelaxed);
+  }
+  if (extended) {
+    log_text(Level::Info, kModule,
+             std::format("submit timeline per frame over {:.0f} frames, ms since Present began (127+ folded), "
+                         "draws and dispatches [{}], executes [{}]", frames, detail::by_ms(draws, 1, frames),
+                         detail::by_ms(executes, 2, frames)));
+  } else if (const auto line = detail::slices_line(draws, executes, frames)) {
+    log_text(Level::Info, kModule, *line);
+  }
 
   std::array<std::array<u64, 3>, kCalls> calls{};
   for (usize c = 0; c < kCalls; ++c)
@@ -246,8 +269,7 @@ void report(f64 frames) {
     const std::lock_guard guard(f.lock);
     sums = std::exchange(f.sums, {});
   }
-  if (const auto line = detail::frame_line(calls, slept_count, slept_us, std::move(sums), frames))
-    log_text(Level::Info, kModule, *line);
+  if (auto line = detail::frame_line(calls, slept_count, slept_us, std::move(sums), frames)) log_wait(*line);
 }
 
 void set_framewaits_hooks(const FramewaitsHooks& hooks) noexcept { g_times.store(hooks.cardzones_times, kRelaxed); }

@@ -32,7 +32,9 @@ namespace {
 
 // Variables of these names change nothing a blob's name follows from: runtime
 // knobs, logging and this switch itself.
-constexpr std::array<std::string_view, 19> kRuntimeOnly = {
+constexpr std::array<std::string_view, 21> kRuntimeOnly = {
+    "LARP_OPT_RECORD_PRIORITY",
+    "LARP_SUBMIT_TIMES",
     "LARP_DRAW_VIEW_HITS",
     "LARP_COPY_MEMO",
     "LARP_TEXTURE_AT_CACHE",

@@ -16,6 +16,8 @@
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
+#include "larp/gpu/submit_profile.h"
+#include "larp/gpu/framewaits.h"
 #include "larp/gpu/heapfeed.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
@@ -136,7 +138,13 @@ void meter_side(Side which, f64 frames) {
     case Side::MadeLog: made::log(frames); break;
     case Side::AllocatorsLog: allocators::log(frames); break;
     case Side::ReflexLine: reflex::line(); break;
-    case Side::CardzonesReport: cardzones::report(); break;
+    case Side::CardzonesReport:
+      if (submit_profile::enabled() && frames > 0) {
+        submit_profile::report(frames);
+        if (!cardzones::times()) framewaits::report(frames);
+      }
+      cardzones::report();
+      break;
     case Side::MemoryLine: shadow::memory_line(); break;
     case Side::EveryReport:
       if (void (*const report)() = every_report()) report();
