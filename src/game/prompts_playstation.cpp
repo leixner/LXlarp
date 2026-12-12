@@ -412,7 +412,8 @@ Rgba tag_fill(Rgba letters, std::span<const Rgba> colours) noexcept {
   double best_diff = -1.0;
   for (const Rgba c : colours) {
     const double diff = std::fabs(lightness(c) - lightness(letters));
-    if (diff > best_diff) {
+    // `>=`: of equally far colours the last, as the Rust's `max_by` keeps.
+    if (diff >= best_diff) {
       best_diff = diff;
       best = c;
     }
