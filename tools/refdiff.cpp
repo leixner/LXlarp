@@ -2136,7 +2136,7 @@ std::string english_system_message(i32 code) {
 }
 
 // The goldens hold Windows' error texts in US English: ask Windows for those whatever the display language.
-// LARP_REFDIFF_MESSAGE_LANG (a LANGID, e.g. 0x0804) asks for another instead, so that a test can stand in for a
+// LARP_REFDIFF_MESSAGE_LANG (a LANGID, e.g. 0x007F) asks for another instead, so that a test can stand in for a
 // Windows without English texts: one whose language is not installed falls back to english_system_message.
 void use_english_system_messages() {
   u16 langid = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
