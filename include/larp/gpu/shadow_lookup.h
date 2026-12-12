@@ -103,6 +103,10 @@ struct LookupHooks {
   // heapfeed::fill with `fed` itself as heapfeed's opaque Shadow (draw's Memo casts it back to a
   // shadow::Shadow), its buffer the host's.
   bool (*feed_fill)(const ShadowRef& fed) = nullptr;
+  // Optional placed GPU_UPLOAD resource and its write-only persistent mapping.
+  Made (*mapped_owned)(u64 size) = nullptr;
+  Made (*mapped_fed)(u64 size, u64 lead, HostRef* heap) = nullptr;
+  bool (*feed_direct)(const ShadowRef& fed, u8* data) = nullptr;
   // cardmem::may_place, and whether the card's memory is at its target.
   bool (*may_place)(u64 bytes) = nullptr;
   bool (*vram_tight)() = nullptr;

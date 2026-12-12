@@ -9,6 +9,7 @@
 
 #include "check.h"
 #include "larp/gpu/host.h"
+#include "larp/gpu/fed_buffer.h"
 #include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/host_report.h"
@@ -129,6 +130,38 @@ TEST(gpu_host_shared_scratch_and_buffer) {
   const std::optional<ho::MappedBuffer> shared = host.shared_buffer(gpu::hostmem::Pool::Upload, 0);
   CK(shared && shared->buffer == fake_res(0x600) && g_flags == 4 && g_set_resource == 1);
   CK(ho::report_counters().made[2].load() == made + 2);
+  host.device = nullptr;
+}
+
+TEST(gpu_host_fed_mapped_preserves_lead_and_releases_on_map_failure) {
+  const Saved saved;
+  stand_in();
+  ho::Host host;
+  host.device = fake_device();
+  auto b = ho::buffer_calls();
+  b.create_heap = [](ID3D12Device*, const D3D12_HEAP_DESC& desc, ID3D12Heap** out) -> i32 {
+    CK(desc.SizeInBytes == 0x30000 && static_cast<i32>(desc.Properties.Type) == 5);
+    *out = reinterpret_cast<ID3D12Heap*>(uptr{0x900});
+    return 0;
+  };
+  b.create_placed = [](ID3D12Device*, ID3D12Heap*, u64 offset, const D3D12_RESOURCE_DESC& desc, u32,
+                       ID3D12Resource** out) -> i32 {
+    CK(offset == 0x20000 && desc.Width == 0x10000);
+    *out = fake_res(0x700);
+    return 0;
+  };
+  b.heap_counted = [](gpu::hostmem::Pool pool, ID3D12Heap*) { CK(pool == gpu::hostmem::Pool::FedHeap); };
+  ho::set_buffer_calls(b);
+  CK(!ho::mapped_fed_buffer(host, 0x10000, 0x20000).buffer);
+  ho::detail::reset_mapped_kind();
+  g_supported = true;
+  g_map_hr = -1;
+  CK(!ho::mapped_fed_buffer(host, 0x10000, 0x20000).buffer);
+  CK(g_released == std::vector<uptr>{0x700, 0x900});
+  g_map_hr = 0;
+  const auto mapped = ho::mapped_fed_buffer(host, 0x10000, 0x20000);
+  CK(mapped.buffer == fake_res(0x700) && mapped.data == reinterpret_cast<u8*>(uptr{0x7000}));
+  CK(g_set_heap == 1);
   host.device = nullptr;
 }
 

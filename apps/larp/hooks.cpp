@@ -31,6 +31,8 @@
 #include <mutex>
 
 #include "larp/core/hash.h"
+#include "larp/gpu/switch_entry.h"
+#include "larp/gpu/title_wait.h"
 #include "larp/hle/modules/dstorage.h"
 #include "larp/hle/modules/xmem.h"
 #include "larp/hle/spatial_fallback.h"
@@ -55,6 +57,27 @@ using title::say;
 using title::why;
 
 const game::hooks::Hooks* table(std::string_view blake3_hex) noexcept { return game::hooks::hooks(blake3_hex); }
+
+struct WaitDescriptor {
+  uptr context;
+  uptr compare;
+};
+std::atomic<uptr> g_wait_original{0};
+uptr g_default_compare = 0;
+std::array<std::atomic<u64>, 4> g_waits{};
+
+void title_wait(gpu::object::This self, u64 target, const WaitDescriptor* desc, u8 mode) {
+  using gpu::fence::WaitResult;
+  const auto result = desc && !desc->context && desc->compare == g_default_compare
+                          ? gpu::fence::try_title_wait(self, target)
+                          : WaitResult::Fallback;
+  const u64 n = g_waits[static_cast<usize>(result)].fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n == 1 || n % 4096 == 0)
+    say(Level::Info, "title fence wait: ready={} spin={} wake={} original={}", g_waits[1].load(),
+        g_waits[2].load(), g_waits[3].load(), g_waits[0].load());
+  if (result == WaitResult::Fallback)
+    fn<decltype(&title_wait)>(g_wait_original.load(std::memory_order_acquire))(self, target, desc, mode);
+}
 
 // ------------------------------------------------------------ capacities
 
@@ -1013,11 +1036,24 @@ std::optional<std::array<u8, 7>> lea_to(uptr at, std::array<u8, 3> head, uptr to
 
 // ---------------------------------------------------------------- installs
 
-// Patches the title's constant buffer uploads to allocate on 256 bytes of
-// the transient pool, if it is a build we have them for: a table's constant
-// view in the fed graphics heap is then on 256 bytes of its card buffer, and
-// bound where it is with no copy where no heap view reads it. Without them
-// such a view is copied into the list's scratch memory.
+void fence_wait(std::string_view blake3_hex, uptr base) {
+  char setting[2]{};
+  if (GetEnvironmentVariableA("LARP_OPT_FENCE_WAIT", setting, sizeof setting) != 1 || setting[0] != '1' ||
+      !gpu::cpp_gpu_installed()) return;
+  // larp-homie game/hooks.rs. The offsets and the default comparison apply
+  // only to this build. detour_at also checks the entire entry before use.
+  if (blake3_hex != "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93") return;
+  static constexpr u8 entry[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+                                 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x58};
+  const Function wait{0x4fb0ad0, entry, {}};
+  g_default_compare = base + 0x10a330;
+  if (const auto placed = detour_at(base, wait, address_of(&title_wait), g_wait_original); !placed)
+    say(Level::Warn, "native title fence wait unavailable: {}", why(placed.error()));
+  else
+    say(Level::Info, "native title fence wait enabled (LARP_OPT_FENCE_WAIT)");
+}
+
+// Align constant uploads for direct binding from the fed graphics heap.
 void constant_uploads(std::string_view blake3_hex, uptr base) {
   const game::hooks::Hooks* const h = table(blake3_hex);
   if (h == nullptr || h->constant_alignments.empty()) {

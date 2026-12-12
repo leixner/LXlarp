@@ -185,6 +185,8 @@ struct Shadow {
   // A buffer of pieces; the title's graphics heap fed in the card's memory.
   bool pieces = false;
   bool fed_heap = false;
+  // Write-only GPU_UPLOAD mapping for owned uploads. Never used by CPU readback.
+  u8* direct_upload = nullptr;
   std::unique_ptr<Lines> lines;
   finals::Held held;
   std::shared_ptr<void> slab;

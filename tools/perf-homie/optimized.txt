@@ -1,0 +1,15 @@
+# Experimental LXlarp++ driving profile. Drop beside bin/larp.exe.
+LARP_DRAW_VIEW_HITS=1
+LARP_COPY_MEMO=1
+LARP_TEXTURE_AT_CACHE=1
+LARP_DESCRIPTOR_STRIPES=1
+LARP_KEEP_WORLD_LOAD=1
+# Leave the wait budget at its default to avoid extra skipped draws.
+# Driving test. The normal copy path remains available on unsupported hardware.
+LARP_OPT_RECORD_PRIORITY=1
+LARP_OPT_FENCE_WAIT=1
+LARP_FED_DIRECT=1
+LARP_OPT_EARLY_COPY_SIGNAL=1
+LARP_PARALLEL_MIRRORS=1
+LARP_SUBMIT_AHEAD=1
+LARP_SUBMIT_TIMES=1

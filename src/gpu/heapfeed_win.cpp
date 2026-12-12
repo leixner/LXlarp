@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -93,6 +94,78 @@ std::atomic<u64> g_transient[2];
 // The heap's title range [start, end) once its card buffer is made (0, 0
 // before): asked with no lock. Set once, under the feed's lock.
 std::atomic<u64> g_range[2];
+
+// A CPU mapping of the fed heap's card buffer is optional. When present,
+// 4 KiB stripes serialize overlapping title writes while independent writes
+// proceed in parallel. g_direct_own has the same stripe-lock protection.
+constexpr usize kDirectStripeShift = 12;
+constexpr usize kDirectStripeCount = 256;
+std::array<std::mutex, kDirectStripeCount> g_direct_stripes;
+std::atomic<u8*> g_direct{nullptr};
+std::vector<Range> g_direct_own;
+
+struct DirectStats {
+  u32 calls = 0;
+  std::array<u32, kEvents> events{};
+  std::array<u64, kEvents> bytes{};
+};
+thread_local DirectStats t_direct_stats;
+
+void count(usize at, u64 n) noexcept;
+void take(usize src, u8* dst, usize len);
+
+void flush_direct_stats() noexcept {
+  DirectStats& stats = t_direct_stats;
+  if (stats.calls == 0) return;
+  for (usize i = 0; i < kEvents; ++i) {
+    if (stats.events[i] != 0) count(2 * i, stats.events[i]);
+    if (stats.bytes[i] != 0) count(2 * i + 1, stats.bytes[i]);
+  }
+  stats = {};
+}
+
+usize direct_stripe(usize at) noexcept { return (at >> kDirectStripeShift) % kDirectStripeCount; }
+
+bool write_direct(usize address, usize end, Event event) {
+  u8* const base = g_direct.load(std::memory_order_acquire);
+  if (base == nullptr) return false;
+  const usize start = static_cast<usize>(g_range[0].load(std::memory_order_acquire));
+  const usize stop = static_cast<usize>(g_range[1].load(std::memory_order_acquire));
+  const usize from = std::max(address, start);
+  const usize to = std::min(end, stop);
+  if (from >= to) return true;
+
+  usize kept = 0;
+  for (usize at = from; at < to;) {
+    const usize stripe = direct_stripe(at);
+    const usize stripe_bytes = (usize{1} << kDirectStripeShift) - (at % (usize{1} << kDirectStripeShift));
+    const usize stripe_end = stripe_bytes < to - at ? at + stripe_bytes : to;
+    const std::lock_guard lock(g_direct_stripes[stripe]);
+    const std::span<const Range> own(g_direct_own);
+    const OutsidePieces pieces = detail::outside(at, stripe_end, own);
+    for (usize i = 0; i < pieces.size(); ++i) {
+      const auto [a, b] = pieces[i];
+      take(a, base + (a - start), b - a);
+      kept += b - a;
+    }
+    // The card buffer is write-combined memory. Flush this stripe before
+    // releasing its lock so a later overlapping writer stays ordered.
+    _mm_sfence();
+    at = stripe_end;
+  }
+
+  DirectStats& stats = t_direct_stats;
+  const usize e = static_cast<usize>(event);
+  ++stats.calls;
+  ++stats.events[e];
+  stats.bytes[e] += kept;
+  if (stats.calls >= 256) flush_direct_stats();
+  if (kept < to - from) {
+    count(kRefused, 1);
+    count(kRefused + 1, to - from - kept);
+  }
+  return true;
+}
 
 // Whether copies are queued (asked at every submission).
 std::atomic<bool> g_queued{false};
@@ -288,7 +361,7 @@ void trim_uploads(u64 finished, u64 now) {
     log_text(Level::Debug, kModule, std::format("fed graphics heap: released idle upload arenas arenas={}", released.size()));
 }
 
-bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer) {
+bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer, u8* mapped) {
   const usize start = static_cast<usize>(start64);
   const usize end = static_cast<usize>(start64 + len);
   std::optional<Made> upload;
@@ -300,26 +373,34 @@ bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer) {
       upload.reset();
       return false;
     }
-    if (const auto queued_all = feed.queue(start, start, end, upload); !queued_all) {
-      guard.unlock();
-      upload.reset();
-      upload = queued_all.error().make();
-      if (upload) continue;
-      no_upload_memory();
-      return false;
+    if (mapped == nullptr) {
+      if (const auto queued_all = feed.queue(start, start, end, upload); !queued_all) {
+        guard.unlock();
+        upload.reset();
+        upload = queued_all.error().make();
+        if (upload) continue;
+        no_upload_memory();
+        return false;
+      }
+    } else {
+      // Initialize the mapped card buffer directly. Queueing an initial GPU
+      // copy here could overwrite newer announcement writes made afterward.
+      take(start, mapped, len);
+      _mm_sfence();
+      g_direct_own = feed.cards_own;
     }
     feed.heap = Heap{start, end, shadow, Kept(buffer)};
     // (Before the range: a caller that finds the range finds the copy.)
     if (g_fed.load(std::memory_order_acquire) == nullptr) g_fed.store(new Fed{shadow, Kept(buffer)}, std::memory_order_release);
     g_range[0].store(start, std::memory_order_release);
     g_range[1].store(end, std::memory_order_release);
+    if (mapped != nullptr) g_direct.store(mapped, std::memory_order_release);
     guard.unlock();
     upload.reset();
     log_text(Level::Info, kModule,
              std::format("the title's graphics heap {:#x}+{:#x}: one buffer in the card's memory, fed from title memory at "
-                         "the title's announcements through the copy queue; nothing compared, nothing fetched back, no "
-                         "guards",
-                         start, len));
+                         "the title's announcements {}; nothing compared, nothing fetched back, no guards",
+                         start, len, mapped != nullptr ? "written straight into its CPU mapping" : "through the copy queue"));
     return true;
   }
 }
@@ -360,6 +441,7 @@ void written(usize address, usize len, Event event) {
     const usize stop = static_cast<usize>(g_range[1].load(std::memory_order_acquire));
     if (stop != 0 && (address >= stop || end <= start)) return;
   }
+  if (write_direct(address, end, event)) return;
   // Where the bytes not yet queued begin, and upload memory made for the
   // range there.
   usize at = address;
@@ -370,6 +452,15 @@ void written(usize address, usize len, Event event) {
   for (;;) {
     std::unique_lock guard(g_feed_mu);
     Feed& feed = g_feed;
+    // A mapped fill may have published while this announcement was waiting
+    // for the feed lock. Hand the bytes to the striped direct path instead
+    // of queueing a stale copy behind the initial contents.
+    if (g_direct.load(std::memory_order_acquire) != nullptr) {
+      guard.unlock();
+      upload.reset();
+      if (write_direct(address, end, event)) return;
+      continue;
+    }
     const auto held = std::chrono::steady_clock::now();
     if (!feed.heap) {
       guard.unlock();
@@ -431,8 +522,25 @@ void layer_wrote(usize at, usize len) {
 
 void cards_own(std::span<const std::pair<usize, usize>> ranges) {
   std::vector<Range> own = joined(ranges);
-  const std::lock_guard guard(g_feed_mu);
-  g_feed.cards_own = std::move(own);
+  for (;;) {
+    if (g_direct.load(std::memory_order_acquire) == nullptr) {
+      std::lock_guard guard(g_feed_mu);
+      if (g_direct.load(std::memory_order_acquire) == nullptr) {
+        g_feed.cards_own = std::move(own);
+        return;
+      }
+      continue;
+    }
+    std::vector<std::unique_lock<std::mutex>> stripes;
+    stripes.reserve(kDirectStripeCount);
+    for (std::mutex& stripe : g_direct_stripes) stripes.emplace_back(stripe);
+    {
+      const std::lock_guard guard(g_feed_mu);
+      g_feed.cards_own = own;
+      g_direct_own = std::move(own);
+    }
+    return;
+  }
 }
 
 void regions(std::span<const Region>) noexcept {}
@@ -440,6 +548,7 @@ void regions(std::span<const Region>) noexcept {}
 void flipped() noexcept {}
 
 void line(f64 frames) {
+  flush_direct_stats();
   std::array<u64, kCounts> c;
   for (usize i = 0; i < kCounts; ++i) c[i] = g_counts[i].exchange(0, std::memory_order_relaxed);
   if (!made()) return;
@@ -596,6 +705,7 @@ std::optional<std::string> lie_text(const std::array<u64, 10>& sums, f64 frames)
 }
 
 std::array<u64, kCounts> counts() noexcept {
+  flush_direct_stats();
   std::array<u64, kCounts> c;
   for (usize i = 0; i < kCounts; ++i) c[i] = g_counts[i].load(std::memory_order_relaxed);
   return c;
@@ -607,10 +717,16 @@ std::array<u64, 4> uploads() noexcept {
 }
 
 void reset() {
+  flush_direct_stats();
   Feed old;
   {
+    std::vector<std::unique_lock<std::mutex>> stripes;
+    stripes.reserve(kDirectStripeCount);
+    for (std::mutex& stripe : g_direct_stripes) stripes.emplace_back(stripe);
     const std::lock_guard guard(g_feed_mu);
     std::swap(old, g_feed);
+    g_direct.store(nullptr, std::memory_order_release);
+    g_direct_own.clear();
     g_range[0].store(0, std::memory_order_release);
     g_range[1].store(0, std::memory_order_release);
     delete g_fed.exchange(nullptr, std::memory_order_acq_rel);

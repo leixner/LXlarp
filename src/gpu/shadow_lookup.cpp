@@ -4,6 +4,9 @@
 #include "larp/gpu/shadow_lookup.h"
 
 #include <algorithm>
+#if defined(_WIN32)
+#include <intrin.h>
+#endif
 #include <cstdio>
 #include <format>
 #include <map>
@@ -138,6 +141,18 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
       if (!buffer && h.pool_refused) h.pool_refused();
     }
   }
+  const bool taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  std::shared_ptr<void> readback;
+  if (taken && h.readback_of) readback = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
+  u8* direct = nullptr;
+  // Pool aliases and readbacks retain their original ordering and placement.
+  if (!buffer && taken && !readback && h.mapped_owned && may_place(size)) {
+    Made made = h.mapped_owned(size);
+    if (made.buffer && made.data) {
+      buffer = std::move(made.buffer);
+      direct = made.data;
+    }
+  }
   std::shared_ptr<void> slab;
   if (!buffer && h.slab_place) {
     std::shared_ptr<void> placed;
@@ -161,7 +176,8 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   s->window = window;
   s->owned_memory = true;
   s->slab = std::move(slab);
-  s->taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  s->taken = taken;
+  s->direct_upload = direct;
   auto& c = counters();
   c.owned_live[0].fetch_add(1, kRelaxed);
   c.owned_live[1].fetch_add(size, kRelaxed);
@@ -169,18 +185,26 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   if (s->taken) {
     c.taken_live[0].fetch_add(1, kRelaxed);
     c.taken_live[1].fetch_add(size, kRelaxed);
-    if (h.readback_of) s->readback_object = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
+    s->readback_object = std::move(readback);
     s->readback = s->readback_object != nullptr;
   }
   return s;
 }
 
 // The title's graphics heap fed in the card's memory.
-ShadowRef fed_copy(u64 start, u64 len) {
+ShadowRef fed_copy(u64 start, u64 len, u8*& mapped) {
   const u64 size = lines64(len);
-  if (!g_hooks.uav_buffer_in_heap) return nullptr;
   HostRef heap;
-  HostRef buffer = g_hooks.uav_buffer_in_heap(size, kLead, &heap);
+  HostRef buffer;
+  mapped = nullptr;
+  if (g_hooks.mapped_fed && g_hooks.feed_direct) {
+    Made made = g_hooks.mapped_fed(size, kLead, &heap);
+    if (made.buffer && made.data && heap) {
+      buffer = std::move(made.buffer);
+      mapped = made.data;
+    }
+  }
+  if (!buffer && g_hooks.uav_buffer_in_heap) buffer = g_hooks.uav_buffer_in_heap(size, kLead, &heap);
   if (!buffer) return nullptr;
   name(buffer, std::format("the title's graphics heap {}+{}, fed in the card's memory", hex(start), hex(len)));
   const u64 gpu = gpu_of(buffer);
@@ -198,8 +222,11 @@ ShadowRef fed_copy(u64 start, u64 len) {
 ShadowRef uploaded_copy(const bufobj::ObjectRef& object) {
   const u64 start = object->start, len = object->len;
   const u64 size = lines64(len);
-  if (!g_hooks.uav_buffer) return nullptr;
-  HostRef buffer = g_hooks.uav_buffer(size);
+  Made direct;
+  if (g_hooks.mapped_owned && may_place(size)) direct = g_hooks.mapped_owned(size);
+  const bool mapped = direct.buffer && direct.data;
+  if (!mapped && !g_hooks.uav_buffer) return nullptr;
+  HostRef buffer = mapped ? std::move(direct.buffer) : g_hooks.uav_buffer(size);
   if (!buffer) return nullptr;
   name(buffer, std::format("buffer object {}+{}, uploaded", hex(start), hex(len)));
   const u64 gpu = gpu_of(buffer);
@@ -207,6 +234,7 @@ ShadowRef uploaded_copy(const bufobj::ObjectRef& object) {
   s->watched.store(kNotWatched, kRelaxed);
   s->owned_memory = true;
   s->uploaded = object;
+  s->direct_upload = mapped ? direct.data : nullptr;
   counters().uploaded_live[0].fetch_add(1, kRelaxed);
   counters().uploaded_live[1].fetch_add(size, kRelaxed);
   return s;
@@ -253,6 +281,15 @@ void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, 
       g_owned_uploads[i].fetch_add(1, kRelaxed);
       g_owned_uploads[i + 1].fetch_add(len, kRelaxed);
     }
+  }
+  if (s->direct_upload && !s->readback_object) {
+    // Publish write-combined stores before another upload acquires g_sends_lock.
+#if defined(_WIN32)
+    _mm_sfence();
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+    return;
   }
   g_sends.sends.push_back(OwnedSend{s, std::move(piece.buffer), piece.offset, len, piece.arena});
   g_owned_waiting.store(true, std::memory_order_release);
@@ -348,8 +385,9 @@ ShadowRef fed_for(u64 start, u64 len, u64 from, u64 to) {
     if (h.feed_beside) h.feed_beside(start, len);
     return nullptr;
   }
-  ShadowRef fed = fed_copy(from, to - from);
-  if (fed && h.feed_fill && h.feed_fill(fed)) return fed;
+  u8* mapped = nullptr;
+  ShadowRef fed = fed_copy(from, to - from, mapped);
+  if (fed && (mapped ? h.feed_direct(fed, mapped) : h.feed_fill && h.feed_fill(fed))) return fed;
   ShadowRef filled = h.feed_holding ? h.feed_holding(start, len) : nullptr;
   if (!filled && h.feed_refused)
     h.feed_refused(start, len, "its card buffer, or upload memory for its first fill, could not be made");
@@ -454,7 +492,9 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
       }
       const bool first = copy->uploaded || (entry->taken && entry->upload && copy->taken);
       std::optional<std::pair<std::unique_lock<std::mutex>, staging::Piece>> sends;
-      if (first && !no_memory) {
+      if (first && copy->direct_upload && !copy->readback_object) {
+        sends.emplace(std::unique_lock<std::mutex>(g_sends_lock), staging::Piece{{}, 0, copy->direct_upload, {}});
+      } else if (first && !no_memory) {
         std::unique_lock held(g_sends_lock);
         auto piece = g_sends.staging.cut_from(copy->len, upload);
         if (!piece) {
@@ -638,6 +678,11 @@ void memory_line() {
 }
 
 void owned_upload(const ShadowRef& copy, Upload why) {
+  if (copy->direct_upload && !copy->readback_object) {
+    owned_upload_held(std::unique_lock<std::mutex>(g_sends_lock), staging::Piece{{}, 0, copy->direct_upload, {}},
+                      copy, why);
+    return;
+  }
   std::optional<staging::Made> made;
   for (;;) {
     std::unique_lock held(g_sends_lock);

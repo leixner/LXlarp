@@ -14,6 +14,7 @@
 #include "larp/gpu/device.h"
 #include "larp/gpu/fence.h"
 #include "larp/gpu/queue.h"
+#include "larp/gpu/submit_ahead.h"
 
 using namespace larp;
 namespace ob = larp::gpu::object;
@@ -282,6 +283,35 @@ TEST(gpu_queue_waits_for_fences) {
   CHECK((waited.size() == 5 && qu::release_waited() == std::array<u64, 5>{}));
   CHECK(let_go(f) == 0 && let_go(g) == 0);
   fe::set_fence_hooks({});
+}
+
+TEST(gpu_queue_async_graphics_drains_before_signal) {
+  gpu::device::detail::reset_newer();
+  qu::install();
+  const auto saved = qu::queue_hooks();
+  g_host = true;
+  g_late = true;
+  g_late_signal = true;
+  qu::set_queue_hooks(fake_hooks());
+  const ob::This q = make_queue(0), fence = make_fence(0);
+  REQUIRE(q && fence);
+  FakeList a('A');
+  const ob::This lists[] = {&a.header};
+  take_log();
+  at<Execute>(q, 10)(q, 1, lists);
+  a.name = 'Z';  // The worker must only use its detached copy.
+  CHECK(at<Signal>(q, 14)(q, fence, 8) == ob::kOk);
+  const auto log = take_log();
+  if (gpu::submit_ahead::enabled()) {
+    CHECK(logged(log, {"submitted A", "late A kind 0 after 0,0", "late signal 8"}));
+  } else {
+    CHECK(logged(log, {"late A kind 0 after 0,0", "submitted A", "late signal 8"}));
+  }
+  let_go(q);
+  let_go(fence);
+  g_late_signal = false;
+  g_late = false;
+  qu::set_queue_hooks(saved);
 }
 
 TEST(gpu_queue_submissions_cut_at_value_waits) {

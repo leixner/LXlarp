@@ -9,10 +9,13 @@
 
 #include <format>
 #include <optional>
+#include <mutex>
 #include <string>
 #include <utility>
 
 #include "larp/gpu/host.h"
+#include "larp/gpu/fed_buffer.h"
+#include "larp/core/log.h"
 #include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/hostmem.h"
@@ -67,6 +70,19 @@ void fill_buffer_hooks() {
     if (heap != nullptr) *heap = std::move(its_heap);
     return buffer;
   };
+  lookup.mapped_fed = [](u64 size, u64 lead, HostRef* heap) -> shadow::Made {
+    char value[2]{};
+    if (GetEnvironmentVariableA("LARP_FED_DIRECT", value, sizeof value) != 1 || value[0] != '1') return {};
+    Host* h = host();
+    if (!h || !heap) return {};
+    const auto made = mapped_fed_buffer(*h, size, lead);
+    if (!made.buffer) {
+      log_text(Level::Info, "larp_gpu::host", "LARP_FED_DIRECT unavailable, using the copy queue");
+      return {};
+    }
+    *heap = held(made.heap);
+    return {held(made.buffer), made.data};
+  };
   lookup.owned_title_buffer = [](u64 size, void* heap, u64 offset) -> HostRef {
     Host* h = host();
     if (h == nullptr) return nullptr;
@@ -76,6 +92,23 @@ void fill_buffer_hooks() {
     Host* h = host();
     if (h == nullptr) return {};
     return made_of(h->card_mapped_buffer_as(hostmem::Pool::Copies, size, true));
+  };
+  lookup.mapped_owned = [](u64 size) -> shadow::Made {
+    static const bool direct = [] {
+      char value[2]{};
+      return GetEnvironmentVariableA("LARP_FED_DIRECT", value, sizeof value) == 1 && value[0] == '1';
+    }();
+    if (!direct) return {};
+    Host* h = host();
+    if (!h) return {};
+    auto made = made_of(h->card_mapped_buffer_as(hostmem::Pool::Copies, size, true));
+    if (made.buffer && made.data) {
+      static std::once_flag first;
+      std::call_once(first, [] {
+        log_text(Level::Info, "larp_gpu::host", "direct owned buffer uploads active (LARP_FED_DIRECT)");
+      });
+    }
+    return made;
   };
   lookup.host_present = [] { return host() != nullptr; };
   lookup.name = name_buffer;

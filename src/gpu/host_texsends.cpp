@@ -1,12 +1,17 @@
 // host.rs's texture sends ahead of a submission (gpu-host-15b2; host.rs 8530-8900, 8925-8940). See host_texsends.h.
 #include "larp/gpu/host_texsends.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <format>
 #include <mutex>
 #include <set>
 #include <string>
+#include <vector>
 #include <utility>
 
+#include "larp/core/log.h"
 #include "larp/gpu/host_lists.h"
 #include "larp/gpu/host_retire.h"
 #include "larp/gpu/host_sends.h"
@@ -63,6 +68,65 @@ void keep_sent(Host& host, u64 number, ListRef list, std::unique_ptr<list::HeldL
 std::mutex g_ready_mu;
 std::optional<bool> g_ready;
 
+bool parallel_mirrors_enabled() noexcept {
+  char value[2]{};
+  return GetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", value, sizeof value) == 1 && value[0] == '1';
+}
+
+struct MirrorBatch {
+  const std::vector<u64>& handles;
+  std::atomic<usize> next{0};
+};
+
+void make_mirror_chunks(MirrorBatch& batch) noexcept {
+  constexpr usize kChunk = 8;
+  const usize count = batch.handles.size();
+  for (;;) {
+    const usize first = batch.next.fetch_add(kChunk, std::memory_order_relaxed);
+    if (first >= count) return;
+    const usize last = std::min(first + kChunk, count);
+    for (usize i = first; i < last; ++i) t().mirror_now(batch.handles[i]);
+  }
+}
+
+void CALLBACK make_mirror_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
+  make_mirror_chunks(*static_cast<MirrorBatch*>(context));
+}
+
+// The drain owns the handles until every callback has returned. Windows'
+// thread pool reuses its workers across drains, avoiding a fresh OS thread
+// for every streamed texture batch. The caller also claims chunks.
+void mirror_drain_handles(const std::vector<u64>& handles) {
+  constexpr usize kFewest = 32;
+  if (handles.size() < kFewest || !parallel_mirrors_enabled()) {
+    for (u64 handle : handles) t().mirror_now(handle);
+    return;
+  }
+
+  MirrorBatch batch{handles};
+  std::array<PTP_WORK, 2> work{};
+  usize submitted = 0;
+  for (; submitted < work.size(); ++submitted) {
+    work[submitted] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
+    if (work[submitted] == nullptr) break;
+    SubmitThreadpoolWork(work[submitted]);
+  }
+
+  if (submitted == 0) {
+    make_mirror_chunks(batch);
+    return;
+  }
+  make_mirror_chunks(batch);
+  for (usize i = 0; i < submitted; ++i) {
+    WaitForThreadpoolWorkCallbacks(work[i], FALSE);
+    CloseThreadpoolWork(work[i]);
+  }
+  static std::once_flag first;
+  std::call_once(first, [&] {
+    log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
+                                                       handles.size(), submitted));
+  });
+}
 }  // namespace
 
 const TexSendCalls& texsend_calls() noexcept { return g_calls; }
@@ -202,7 +266,7 @@ void texture_drain(Host& host, u64 number, texevents::Drained drained) {
     upload.from = texevents::ResourceRef();
   }
   drained.uploads.clear();
-  for (const u64 handle : drained.mirrors) t().mirror_now(handle);
+  mirror_drain_handles(drained.mirrors);
 }
 
 void mips_send(Host& host, u64 number) {

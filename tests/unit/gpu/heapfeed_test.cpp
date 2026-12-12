@@ -561,6 +561,57 @@ TEST(gpu_heapfeed_feeds_the_heap_from_title_memory_at_announcements) {
   st::set_staging_hooks(staging_before);
 }
 
+TEST(gpu_heapfeed_direct_mapped_heap_writes_skip_card_owned_ranges) {
+  const st::StagingHooks staging_before = st::staging_hooks();
+  const hf::HeapfeedHooks feed_before = hf::heapfeed_hooks();
+  const bool times_before = g_times;
+  const bool no_memory_before = g_no_memory;
+  hd::reset();
+  g_finished = 0;
+  g_no_memory = false;
+  g_times = false;
+  st::set_staging_hooks(plain_staging());
+  hf::set_heapfeed_hooks(plain_feed());
+  hf::hooked();
+
+  constexpr usize kBytes = 8192;
+  std::array<u8, kBytes> title{};
+  std::array<u8, kBytes> mapped{};
+  for (usize i = 0; i < kBytes; ++i) title[i] = static_cast<u8>(i * 13 + 7);
+  const usize start = reinterpret_cast<usize>(title.data());
+  const auto shadow = std::make_shared<const int>(13);
+  REQUIRE(hf::fill(shadow, start, kBytes, nullptr, mapped.data()));
+  CHECK(std::memcmp(mapped.data(), title.data(), kBytes) == 0);
+  CHECK(!hf::queued());
+  CHECK((hd::uploads() == std::array<u64, 4>{0, 0, 0, 0}));
+
+  const std::array<std::pair<usize, usize>, 1> own = {{{start + 4096, start + 4352}}};
+  hf::cards_own(own);
+  std::fill(title.begin() + 64, title.begin() + 96, u8{0x31});
+  hf::written(start + 64, 32, hf::Event::Flip);
+  CHECK(std::all_of(mapped.begin() + 64, mapped.begin() + 96, [](u8 b) { return b == 0x31; }));
+
+  std::fill(title.begin() + 4096, title.begin() + 4112, u8{0x52});
+  hf::written(start + 4096, 16, hf::Event::Flip);
+  CHECK(std::all_of(mapped.begin() + 4096, mapped.begin() + 4112, [](u8 b) { return b != 0x52; }));
+
+  std::fill(title.begin() + 4320, title.begin() + 4384, u8{0x73});
+  hf::written(start + 4320, 64, hf::Event::Flip);
+  CHECK(std::all_of(mapped.begin() + 4320, mapped.begin() + 4352, [](u8 b) { return b != 0x73; }));
+  CHECK(std::all_of(mapped.begin() + 4352, mapped.begin() + 4384, [](u8 b) { return b == 0x73; }));
+  const auto counts = hd::counts();
+  CHECK(counts[2] == 3 && counts[3] == 64);
+  CHECK(counts[hd::kRefused] == 2 && counts[hd::kRefused + 1] == 48);
+  CHECK(!hf::queued());
+
+  hd::reset();
+  free_blocks();
+  st::set_staging_hooks(staging_before);
+  hf::set_heapfeed_hooks(feed_before);
+  g_times = times_before;
+  g_no_memory = no_memory_before;
+}
+
 TEST(gpu_heapfeed_partial_drains_preserve_order_across_appends_and_compaction) {
   namespace pf = gpu::perf_flags;
   const auto staging_before = st::staging_hooks();

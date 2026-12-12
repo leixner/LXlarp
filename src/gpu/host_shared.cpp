@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "larp/gpu/host.h"
+#include "larp/gpu/fed_buffer.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/host_report.h"
 
@@ -226,6 +227,36 @@ std::optional<MappedBuffer> Host::card_mapped_buffer_as(hostmem::Pool pool, u64 
   release(buffer);
   release(placed);
   return std::nullopt;
+}
+
+// A committed buffer would lose the leading space used for typed aliases.
+// Keep the original heap layout so uav_buffer_from can still place them.
+FedBuffer mapped_fed_buffer(Host& h, u64 size, u64 lead) {
+  if (!size || lead > ~u64{0} - size) return {};
+  MappedKind& k = mapped_kind();
+  std::call_once(k.asked, [&] { k.kind = ask_kind(h.device, h.adapter); });
+  if (k.kind != Mapped::GpuUpload) return {};
+  D3D12_HEAP_DESC desc{};
+  desc.SizeInBytes = lead + size;
+  desc.Properties.Type = static_cast<D3D12_HEAP_TYPE>(kHeapTypeGpuUpload);
+  desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+  const auto& calls = buffer_calls();
+  ID3D12Heap* heap = nullptr;
+  if (calls.create_heap(h.device, desc, &heap) < 0 || !heap) {
+    release(heap);
+    return {};
+  }
+  ID3D12Resource* buffer = h.uav_buffer_from(heap, lead, size);
+  void* data = nullptr;
+  if (!buffer || calls.map(buffer, &data) < 0 || !data) {
+    release(buffer);
+    release(heap);
+    return {};
+  }
+  calls.heap_counted(hostmem::Pool::FedHeap, heap);
+  calls.set_heap(h.device, heap, residency::Priority::Elevated);
+  note_buffer("mapped graphics heap", buffer, size);
+  return {buffer, heap, static_cast<u8*>(data)};
 }
 
 }  // namespace larp::gpu::host

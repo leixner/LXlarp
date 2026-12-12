@@ -19,6 +19,7 @@
 #include "larp/gpu/host_settle.h"
 #include "larp/gpu/queues.h"
 #include "larp/gpu/submit_profile.h"
+#include "larp/gpu/submit_ahead.h"
 #include "larp/gpu/submitzones.h"
 
 namespace larp::gpu::submit_profile {
@@ -45,6 +46,9 @@ void publish(const Times& ns) noexcept {
 void report(f64 frames) {
   if (frames <= 0) return;
   const auto submissions = count.exchange(0, relaxed);
+  if (submit_ahead::enabled())
+    log_text(Level::Info, "larp_gpu::submit_ahead",
+             std::format("async graphics batches/frame {:.2f}", static_cast<f64>(submit_ahead::take_count()) / frames));
   std::string stages;
   f64 total = 0;
   for (usize i = 0; i < kStages; ++i) {

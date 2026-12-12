@@ -1,4 +1,8 @@
 #include "larp/gpu/fence.h"
+#include "larp/gpu/title_wait.h"
+#include "larp/gpu/submit_ahead.h"
+#include <intrin.h>
+#pragma comment(lib, "synchronization.lib")
 
 #include <windows.h>
 
@@ -66,6 +70,7 @@ Hresult set_event_on_completion(This self, u64 value, HANDLE event) {
   LARP_ZONE("fence: SetEventOnCompletion");
   Fence& f = fence_of(self);
   if (event == nullptr) {
+    submit_ahead::drain();
     return wait_null_event_with(f, value, [] {
       // With submissions sent to the card and not waited for, the signal may
       // be behind them: they are settled, with `mu` not held, before blocking.
@@ -129,6 +134,24 @@ Hresult create(This, u64 initial, u32 flags, const Iid* iid, This* out) {
 
 u64 value(This self) { return fence_of(self).value.load(std::memory_order_acquire); }
 
+WaitResult try_title_wait(This self, u64 target) noexcept {
+  if (!self || self->table() != kFunctions.data() || target == ~u64{0}) return WaitResult::Fallback;
+  auto& value = fence_of(self).value;
+  u64 seen = value.load(std::memory_order_acquire);
+  if (title_reached(seen, target)) return WaitResult::Ready;
+  // Bound the fast path. Hand device loss, a long wait or an unexpected
+  // wake back to the original routine, including its mode-specific work.
+  for (int i = 0; i < 64; ++i) {
+    if (seen == ~u64{0}) return WaitResult::Fallback;
+    _mm_pause();
+    seen = value.load(std::memory_order_acquire);
+    if (title_reached(seen, target)) return WaitResult::Spun;
+  }
+  if (seen == ~u64{0}) return WaitResult::Fallback;
+  WaitOnAddress(&value, &seen, sizeof seen, 1);
+  return title_reached(value.load(std::memory_order_acquire), target) ? WaitResult::Woken : WaitResult::Fallback;
+}
+
 void set(This self, u64 v) {
   Fence& f = fence_of(self);
   {
@@ -141,6 +164,7 @@ void set(This self, u64 v) {
       return true;
     });
   }
+  WakeByAddressAll(&f.value);
   f.changed.notify_all();
 }
 

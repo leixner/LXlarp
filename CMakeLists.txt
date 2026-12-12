@@ -210,6 +210,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/perf_flags_win.cpp>
   src/gpu/pix.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/queue_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/gpu/submit_ahead.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/list_win.cpp>
   src/gpu/query.cpp
   src/gpu/formats.cpp
@@ -783,6 +784,7 @@ if(LARP_TESTS)
     tests/unit/gpu/residency_test.cpp
     tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
+    tests/unit/gpu/submit_ahead_test.cpp
     tests/unit/gpu/list_test.cpp
     tests/unit/gpu/pipeline_manifest_neo_test.cpp
     tests/unit/gpu/pipeline_test.cpp
