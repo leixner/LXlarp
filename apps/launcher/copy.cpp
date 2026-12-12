@@ -53,7 +53,7 @@ CopyPlan plan_copy(const CopyFacts& facts, bool cache_reusable, bool with_cache,
   else if (facts.has_controls) plan.lines.emplace_back("controls.ini NOT copied: this folder has its own");
   if (plan.cache_bytes > 0 && facts.here_free_bytes < plan.cache_bytes + (u64{1} << 30)) {
     plan.error = std::format("Not enough space: the cache needs {}, {} is free. Free some space, or copy without the "
-                             "cache (Neo then builds its own at the first start).",
+                             "cache (LXlarp++ then builds its own at the first start).",
                              size_text(plan.cache_bytes), size_text(facts.here_free_bytes));
   }
   return plan;

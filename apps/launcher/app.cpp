@@ -32,7 +32,7 @@ struct Build {
   void group(std::string_view words) { add(Kind::Group, words); }
   void text(std::string_view words) { add(Kind::Text, words); }
   void dim(std::string_view words) { add(Kind::Dim, words); }
-  void mono(std::string_view words) { add(Kind::Mono, words); }
+  void mono(std::string_view words, bool localize = false) { add(Kind::Mono, words).localize = localize; }
   void banner(std::string_view words, Tone tone) { add(Kind::Banner, words).tone = tone; }
   void fact(std::string_view label, std::string_view value) { add(Kind::Fact, label).note = wide(value); }
   Item& button(std::string_view id, std::string_view words, bool enabled = true, bool primary = false) {
@@ -337,8 +337,10 @@ void page_tools(Build& b, const State& s) {
   b.group("NVIDIA shader heap");
   b.text("The driver's shader cache size for larp.exe. Too small a size can end the game with a lost device.");
   if (s.can_nv) {
-    b.mono(s.nv == Busy::Yes ? std::string("asking larp.exe …")
-                             : s.nv_text.empty() ? std::string("not asked yet") : s.nv_text);
+    if (s.nv == Busy::Yes || s.nv_text.empty())
+      b.mono(s.nv == Busy::Yes ? "asking larp.exe …" : "not asked yet", true);
+    else
+      b.mono(s.nv_text);
     b.pick(Kind::Segments, "nv:size", "Size to set", {"1024 MiB", "2048 MiB"}, s.nv_size,
            "1024 MiB for cards with 8 to 10 GB, 2048 MiB for 12 GB or more.");
     b.button("nv:set", "Set it (asks for administrator)…", s.nv != Busy::Yes && s.have_program);
@@ -378,7 +380,7 @@ void page_updates(Build& b, const State& s) {
   b.text("The launcher never looks for updates by itself and never downloads or installs anything.");
   b.dim("The button makes one request to api.github.com for the public list of LXlarp++ releases. It sends the "
         "name \"LXlarp-Launcher\" and nothing about you, this PC or your game.");
-  b.button("update:check", s.check == Busy::Yes ? "Checking…" : "Check for a new Neo test", s.check != Busy::Yes,
+  b.button("update:check", s.check == Busy::Yes ? "Checking…" : "Check for updates", s.check != Busy::Yes,
            true);
   if (s.check == Busy::Failed) b.banner(s.check_error, Tone::Warn);
   if (s.check == Busy::Done && !s.newest) b.banner("The list has no release yet.", Tone::Plain);
@@ -388,7 +390,7 @@ void page_updates(Build& b, const State& s) {
     b.banner(std::format("Newest: {}{}{}\n{}", r.tag, r.title.empty() || r.title == r.tag ? "" : " – " + r.title,
                          r.published.empty() ? std::string() : std::format(" (published {})", r.published),
                          newer == Newer::Yes  ? "That is newer than this build."
-                         : newer == Newer::No ? "You have the newest test."
+                         : newer == Newer::No ? "You have the latest version."
                                               : "Compare it with the build named above."),
              newer == Newer::Yes ? Tone::Good : Tone::Plain);
     b.button("update:open", "Open the release page");
@@ -441,7 +443,7 @@ ui::Sheet sheet_copy(const State& s) {
   if (!s.copy_plan.lines.empty()) {
     std::string lines;
     for (const std::string& line : s.copy_plan.lines) lines += (lines.empty() ? "" : "\n") + line;
-    b.mono(lines);
+    b.mono(lines, true);  // the launcher's copy preview, not external tool output
   } else if (s.copy_plan.error.empty()) {
     b.text("There is nothing to copy from that folder.");
   }

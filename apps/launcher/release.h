@@ -1,4 +1,4 @@
-// "Check for a new Neo test": what GitHub's releases list says, read from its JSON. The request itself is
+// "Check for updates": what GitHub's releases list says, read from its JSON. The request itself is
 // net.h; this file never touches the network, so the tests give it a saved answer.
 #pragma once
 

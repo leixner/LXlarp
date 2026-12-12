@@ -26,6 +26,8 @@ Both are **experimental**. Back up your saves before trying a new version, and k
 
 After choosing the game folder you can also start with `series-x.cmd` or `series-s.cmd`. The package's `README.txt` covers the details, and [design/RELEASE.md](design/RELEASE.md) lists every bundled and downloaded component with its source.
 
+The launcher follows the Windows display language for Simplified Chinese and uses English otherwise. To override it, start `LXlarp.exe` with `--launcher-language zh-CN`, `--launcher-language en` or `--launcher-language auto`. This controls only the launcher window. The runtime still uses its own language settings, and release notes and diagnostic output stay in their original language.
+
 Everything LXlarp++ writes stays in its own folder: `game-dir.txt`, `options.ini`, `data` (saves), `cache` and `logs`.
 
 ## How LXlarp++ differs from LarpCity Neo
@@ -42,7 +44,8 @@ LXlarp++ starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its f
 | Build name in `play.log` and `--version` | `lxlarp-<version> (<commit>)` | `neo-t<N> (<commit>)` |
 | Renderer in the package | the C++ renderer, no Rust linked | per build; Rust on AMD |
 | Opus audio | native libopus in every build | Rust `opus-pure` in the Rust-linked build |
-| Languages | 11 bundled catalogues (`--lang`, `LARP_LANGUAGE`, or the system's), English fallback | English |
+| Runtime languages | 11 bundled catalogues (`--lang`, `LARP_LANGUAGE`, or the system's), English fallback | English |
+| Launcher languages | English and Simplified Chinese | English |
 | Tool commands | `census`, `lib-exports`, `shader-info` and `translate` in C++ | not ported to C++ yet |
 
 The program always calls itself `LXlarp++` (window title, `--version`, the first lines of `play.log`, the launcher), so a log shows which one ran.
