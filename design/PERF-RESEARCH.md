@@ -1,5 +1,12 @@
 # Performance research: where the frame time goes on players' PCs, and what to do first
 
+> **Status, 2026-12-12 (LXlarp++ 0.2.0):** written while most of the layer was Rust. The port is done: the C++
+> layer is the default since Neo Test 7, and "port" in the "When" column below now means "C++, in `src/gpu`".
+> C2, C4, C5, C6 and C9 exist in C++ as switches still off by default (`LARP_NEO_PAGER_PARK`,
+> `LARP_NEO_RT_COUNTS_ON_CARD`, `LARP_NEO_CARD_RESERVE`/`_TRIM`, `LARP_NEO_PIPELINES_AHEAD`,
+> `LARP_OPT_RECORD_PRIORITY`). C3 is done (`apps/larp/nvprofile.cpp`, `larp nv-profile`). The current list of
+> what to do next is `design/PERF-NEXT.md`.
+
 Date: 2026-12-09. Evidence, research and a ranking. One tool was written (`tools/neo_perf_report.py`); no
 optimisation was implemented and nothing was run in game (the PC was in use, and this task was not allowed
 game runs).
@@ -113,7 +120,7 @@ from a valid blob with nothing compiled; R4 has 1 in 53 minutes, R5 none in 54. 
 (`<run notes>\pkg\shots-rel2`, `shots-settings-fix-1`), the same as rc.2 there. So this is that PC's
 driver or drive, not Neo's code, **but Neo cannot say which**: the regular builds print
 `nvidia shader heap: N MiB` (R5: 1,024, R6: 2,048) and Neo neither reads nor sets the driver's shader heap
-(`apps/larp/main.cpp:136`, `HYBRID.md` "not ported"). The profile names the program by file name
+(`apps/larp/main.cpp:136`, `HYBRID.md` "not ported"; since ported: `apps/larp/nvprofile.cpp`). The profile names the program by file name
 (`nvprofile.rs:106-114`), so a tester who once ran `larp nv-profile` with a regular build has it for Neo
 too; a tester who has only Neo cannot get it. This is the roadmap's Q2 with a first data point, and the
 likeliest source of the "tiny stutters" testers describe.

@@ -1,5 +1,13 @@
 # Performance roadmap: structural wins for fps, 1% lows and smoothness
 
+> **Status, 2026-12-12 (LXlarp++ 0.2.0):** the port this document waits for is done. Since Neo Test 7 the C++
+> layer is the default, and the 0.2.0 package links no Rust. Every "Where" below that says "waits for the port" or
+> names a Rust file now means the C++ module of the same name in `src/gpu` (`pager_win.cpp`, `cardmem_win.cpp`,
+> `mips_win.cpp`, `queues.cpp`, `rt_*.cpp`, `shadow*.cpp`, `host_*.cpp`, `draw*.cpp`). Items 1, 2 and 6 exist there
+> as switches that are still off by default (`LARP_NEO_PIPELINES_AHEAD`, `LARP_NEO_PIPELINE_MISS_WORKER`,
+> `LARP_NEO_CARD_RESERVE`, `LARP_NEO_CARD_TRIM`, `LARP_NEO_PAGER_PARK`). The current list of what to do next is
+> `design/PERF-NEXT.md`; the Rust line numbers below are kept as they were written.
+
 Date: 2026-12-09. Analysis and research only; nothing here is implemented. Individual hot functions are being
 tuned by the benchmark work; this document is about the larger, structural items.
 
@@ -138,8 +146,9 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
   already goes.
 - **Effort.** 2 days for reservation, event and trims; 5-8 more for the live stream budget with the
   refusal path of item 6. **Risk.** Medium (the retry storm the comment records).
-- **Where.** `cardmem`, `pager`, `mips` are Rust and not ported: waits for the port, except a C++-side
-  advisor line (quick win Q4).
+- **Where.** C++ now: `src/gpu/cardmem_win.cpp`, `pager_win.cpp`, `mips_win.cpp`, `neo_card_win.cpp` (reservation
+  and trim exist behind `LARP_NEO_CARD_RESERVE` / `LARP_NEO_CARD_TRIM`, off). Not yet done: a reaction to the
+  budget-change event (`design/PERF-NEXT.md` C1).
 - **Measure.** In-game ABBA gate with the card memory lines; a run with `--card-budget` set 500 MB lower as
   the cheap first test (quick win Q3).
 
@@ -175,7 +184,8 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
   two frames later would change pixels for those frames, so spreading is **opt-in** unless shown identical.
 - **Effort.** 0.5 day for the measurement; 5-15 days for a fix, depending on which. **Risk.** High for (a):
   wrong ordering shows as flicker or a removed device.
-- **Where.** `host.rs`, `queues.rs`, `rt.rs`: waits for the port. The measurement needs no code.
+- **Where.** C++ now: `src/gpu/host_order_win.cpp`, `queues.cpp`, `rt_*.cpp`. The measurement needs no code. The
+  second host queue is a direct queue (`include/larp/gpu/queues.h`); see `design/PERF-NEXT.md` B1 and B2.
 - **Measure.** One driven run with the two switches above (the launch script must pass them; the
   package's `launch.ps1` clears `LARP_*`), then the in-game ABBA gate. `LARP_ONE_QUEUE=1`
   (`queues.rs:91-107`) is a free cross-check: if fps does not fall with one queue, the two queues are
@@ -203,8 +213,8 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
 - **Quality.** Parallel steps and the dirty map: none. Narrower ranges: none only if no shader reads past
   the true size, which is why the source keeps them wide; needs the size from the title's own setter.
 - **Effort.** 10-15 days. **Risk.** Medium-high: this is where wrong bytes reach shaders.
-- **Where.** With the `shadow` and `host.rs` ports, which are next in `design/GPU-PORT-ORDER.md`. Build it
-  into the port, not after it.
+- **Where.** C++ now: `src/gpu/host_defer_win.cpp`, `host_sendprep.cpp`, `shadow*.cpp`. Codex's asynchronous
+  submission work (2026-12) covers part of it.
 - **Measure.** Micro-benchmark of a recorded step stream (14,000 steps, 60 copies); the frame line's
   "ms preparing" in the ABBA gate.
 
@@ -231,8 +241,8 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
   threads). fps only where recording is the limit: 0% here, perhaps +5-15% on a fast card.
 - **Quality.** None: the shader sees the same indices and bytes.
 - **Effort.** 5-8 days inside the `draw.rs` port. **Risk.** Low-medium.
-- **Where.** `draw.rs` port (in progress): write the C++ `draw::State` this way from the start. This is
-  the item closest to the benchmark work; split by "structure here, single functions there".
+- **Where.** C++ now: `include/larp/gpu/draw*.h`, `src/gpu/draw*.cpp`, `list_win.cpp`. The port kept the
+  per-call list lock (`list_win.cpp` `state_of`); see `design/PERF-NEXT.md` A4 and A5.
 - **Measure.** Micro-benchmark replaying a recorded list (draws a second per thread, 1 and 8 threads, to
   show the shared-line cost); `LARP_PERF_LOG=1` CPU per thread in the gate.
 
@@ -248,7 +258,7 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
   12-thread CPU); the world-entry gap possibly shorter. Estimate.
 - **Quality.** None by itself (the same requests are refused). Parking delays a retry by at most 2 ms.
 - **Effort.** 2-3 days. **Risk.** Low-medium. Prerequisite for item 2's live budget.
-- **Where.** `pager.rs` (Rust, not ported): with its port.
+- **Where.** C++ now: `src/gpu/pager_win.cpp`; the park exists behind `LARP_NEO_PAGER_PARK=1` (off until gated).
 - **Measure.** ABBA gate: refusals a minute, the stall watcher, CPU of the streaming thread
   (`LARP_PERF_LOG=1`).
 
@@ -267,7 +277,8 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
 - **Expected gain.** 24-36 s -> 8-15 s to the menu. No fps change.
 - **Quality.** None. **Effort.** 4-6 days. **Risk.** Low (cache format change: keep the old folder
   readable).
-- **Where.** C++ `pipeline` module (ported); effective when its slot is flipped.
+- **Where.** C++ `pipeline` module (`src/gpu/pipeline_make_win.cpp`, `pipeline_blobs_win.cpp`); still one blob file
+  per pipeline and a fixed `kHoldEmptyMs`.
 - **Measure.** No-input startup benchmark (`<dev machine>\larp-v125\neo-bench\startup-bench.sh`).
 
 ### 8. RAM on 16 GB PCs
@@ -285,7 +296,7 @@ Baseline for the ranges: 1440p DLSS quality on this card, about 21 fps, 1% low a
   debug line first.
 - **Quality.** None. **Effort.** 3-5 days. **Risk.** Low-medium (a dropped translation must be re-read
   before a late create).
-- **Where.** Containers and workers: C++ `pipeline`. The dstorage queue: C++ now. The rest: with the port.
+- **Where.** All C++ now: `pipeline`, the dstorage queue, `memory`, `shadow`.
 - **Measure.** Startup benchmark (private bytes at the menu) and the gate's memory line.
 
 ## 3. Quick wins (under a day each)
