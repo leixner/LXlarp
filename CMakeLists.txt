@@ -1438,6 +1438,13 @@ if(LARP_TESTS)
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=gpu-host-device -DARGS=2000
     -DOUT=${PROJECT_BINARY_DIR}/gpu_host_device_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/gpu_host_device_golden.txt
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+  # The same on a Windows without English error texts: the invariant language (0x007F) asked for, which no Windows
+  # has message texts for, so the refdiff's English table (tools/refdiff.cpp english_system_message) gives them.
+  add_test(NAME refdiff_gpu_host_device_no_english COMMAND ${CMAKE_COMMAND} -E env LARP_REFDIFF_MESSAGE_LANG=0x007F
+    ${CMAKE_COMMAND} -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=gpu-host-device -DARGS=2000
+    -DOUT=${PROJECT_BINARY_DIR}/gpu_host_device_no_english_out.txt
+    -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/gpu_host_device_golden.txt
+    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
   # host.rs's device checks at its making and its adapter's answers (tools/refdiff_gpu_host_adapter.cpp), 2,000 of 30,000.
   target_sources(refdiff PRIVATE tools/refdiff_gpu_host_adapter.cpp)
   add_test(NAME refdiff_gpu_host_adapter COMMAND ${CMAKE_COMMAND}

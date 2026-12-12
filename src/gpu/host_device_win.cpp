@@ -11,6 +11,8 @@
 #include <oaidl.h>
 #include <restrictederrorinfo.h>
 
+#include <atomic>
+
 #include "larp/gpu/allocators.h"
 #include "larp/gpu/mfg.h"
 
@@ -220,7 +222,18 @@ WinError error_new(i32 code, std::string_view message) {
   return error_from_thread(code);
 }
 
+namespace {
+std::atomic<u16> g_message_language{0};
+std::atomic<std::string (*)(i32)> g_message_missing{nullptr};
+}  // namespace
+
+void set_system_message_language(u16 langid, std::string (*missing)(i32)) noexcept {
+  g_message_missing.store(missing, std::memory_order_relaxed);
+  g_message_language.store(langid, std::memory_order_release);
+}
+
 std::string system_message(i32 code) {
+  const DWORD language = g_message_language.load(std::memory_order_acquire);
   DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
   u32 id = static_cast<u32>(code);
   HMODULE module = nullptr;
@@ -230,10 +243,16 @@ std::string system_message(i32 code) {
     module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
   }
   wchar_t* text = nullptr;
-  const DWORD size = FormatMessageW(flags, module, id, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
+  const DWORD size = FormatMessageW(flags, module, id, language, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
+  // ERROR_MR_MID_NOT_FOUND: the code has no text in any language. Anything else, with a language asked for, is
+  // that language's text not being there (ERROR_RESOURCE_LANG_NOT_FOUND, or no .mui file for it).
+  const DWORD why = size == 0 ? GetLastError() : ERROR_SUCCESS;
   std::string message;
   if (text != nullptr && size > 0) message = utf16_lossy_trimmed(std::span<const u16>(reinterpret_cast<const u16*>(text), size));
   if (text != nullptr) HeapFree(GetProcessHeap(), 0, text);
+  if (size == 0 && language != 0 && why != ERROR_MR_MID_NOT_FOUND) {
+    if (auto* const missing = g_message_missing.load(std::memory_order_relaxed); missing != nullptr) return missing(code);
+  }
   return message;
 }
 
