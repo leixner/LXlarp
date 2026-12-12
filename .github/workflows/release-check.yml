@@ -14,7 +14,10 @@ concurrency:
 
 jobs:
   optimized:
-    runs-on: windows-2025
+    # Only pushes to main and manual runs start this workflow, never a pull request. They use the maintainer's
+    # self-hosted runner (labels self-hosted, windows, x64, lxlarp) when the repository variable
+    # LXLARP_SELF_HOSTED is 'true'; see design/SELF-HOSTED-RUNNER.md. Without it they stay on windows-2025.
+    runs-on: ${{ github.event_name != 'pull_request' && vars.LXLARP_SELF_HOSTED == 'true' && fromJSON('["self-hosted","windows","x64","lxlarp"]') || 'windows-2025' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false

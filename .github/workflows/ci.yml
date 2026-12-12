@@ -19,7 +19,11 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    # Pull requests always run on GitHub's hosted runners: a pull request's code never runs on a self-hosted
+    # machine. Pushes to main and manual runs use the maintainer's self-hosted runner (labels self-hosted,
+    # windows, x64, lxlarp) when the repository variable LXLARP_SELF_HOSTED is 'true'; see
+    # design/SELF-HOSTED-RUNNER.md. Without the variable everything stays on windows-2025.
+    runs-on: ${{ github.event_name != 'pull_request' && vars.LXLARP_SELF_HOSTED == 'true' && fromJSON('["self-hosted","windows","x64","lxlarp"]') || 'windows-2025' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -30,7 +34,8 @@ jobs:
       - name: Build
         shell: pwsh
         env:
-          SCCACHE_GHA_ENABLED: "true"
+          # GitHub's cache service on hosted runners; a self-hosted runner keeps sccache's local disk cache.
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || 'false' }}
         run: |
           .github/ci/build-and-test.ps1 -Bin "${{ runner.temp }}\build" -BuildOnly -UseSccache
           sccache --show-stats
