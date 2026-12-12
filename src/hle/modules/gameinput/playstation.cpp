@@ -12,12 +12,8 @@ namespace larp::hle::gameinput::playstation {
 
 namespace {
 
-std::string_view trimmed(std::string_view s) noexcept {
-  const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; };
-  while (!s.empty() && blank(s.front())) s.remove_prefix(1);
-  while (!s.empty() && blank(s.back())) s.remove_suffix(1);
-  return s;
-}
+// Rust's `str::trim`: Unicode's white space, not only ASCII's.
+std::string_view trimmed(std::string_view s) noexcept { return switches::detail::trimmed(s); }
 
 char lower(char c) noexcept { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c; }
 

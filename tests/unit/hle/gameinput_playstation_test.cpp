@@ -413,6 +413,11 @@ TEST(playstation_env_parsers_trim_cmd_trailing_spaces) {
 
   CHECK(parse_flag("1") && parse_flag("1 ") && parse_flag(" true "));
   CHECK(!parse_flag("0 ") && !parse_flag(std::nullopt));
+  // `str::trim`'s white space is Unicode's: a no-break space (U+00A0) and an
+  // ideographic space (U+3000) are trimmed too.
+  CHECK(parse_trigger_setting("\xE3\x80\x80off\xC2\xA0") == TriggerSetting::Off);
+  CHECK(parse_flag("\xC2\xA0yes\xE3\x80\x80"));
+  CHECK((parse_lightbar_color("\xE3\x80\x80#ff8000") == Rgb{0xFF, 0x80, 0x00}));
 
   CHECK(parse_wall_mode("wall") && parse_wall_mode("wall ") && parse_wall_mode(" WALL "));
   CHECK(!parse_wall_mode("0 ") && !parse_wall_mode(std::nullopt));
