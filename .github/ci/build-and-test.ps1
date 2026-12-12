@@ -41,7 +41,7 @@ if ($all -or $BuildOnly -or $ConfigureOnly) {
   }
   if ($ForkRelease -and !$RustGpu) {
     # The standalone Windows package has no machine-wide Visual C++ runtime prerequisite.
-    $cacheArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded '
+    $cacheArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded -DLXLARP_GPU_LTCG=ON '
   }
   $rust = if ($RustGpu) { 'ON' } else { 'OFF' }
   $release = if ($ForkRelease) { 'ON' } else { 'OFF' }

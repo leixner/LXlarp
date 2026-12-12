@@ -5,7 +5,7 @@
 //    environment does not set is set from it, first thing in `main`, before the log's level is read. The
 //    package's launcher and the bench scripts start the program with only their own LARP_ variables, so
 //    this file is how a measurement run gets a switch (LARP_CARD_TIMES=1, LARP_LOG=info,larp_gpu::host=debug,
-//    LARP_NEO_PIPELINES_AHEAD=1, ...) without editing a launcher. A release package has no such file.
+//    LARP_NEO_PIPELINES_AHEAD=1, ...) without editing a launcher. LXlarp++ standalone packages include a performance profile here.
 // 2. The table of the Neo switches, said in the log at the start with each one's value and where it came
 //    from, whether the C++ start or a patch of the Rust layer (patches/rust) reads it.
 // 3. The switches the start turns into the released layer's own variables, before the layer reads them:

@@ -12,12 +12,13 @@ LarpCity is a GPL compatibility layer that runs an Xbox Series title natively on
 
 | Release | What it is | Needs |
 |---|---|---|
-| **0.2.0** (candidate) | Standalone package for Windows x64 with an NVIDIA GPU: its own launcher, renderer, shaders and runtime libraries | Your game files. Optionally, Direct3D Agility and DLSS (downloaded by `configure.cmd`) |
+| [0.3.0 Beta 1](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.3.0) | Standalone Windows x64 NVIDIA build with asynchronous graphics submission and faster texture and buffer handling | Your own game files. Optional Agility and DLSS via `configure.cmd` |
+| [0.2.0](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.2.0) (pre-release) | Standalone package for Windows x64 with an NVIDIA GPU: its own launcher, renderer, shaders and runtime libraries | Your game files. Optionally, Direct3D Agility and DLSS (downloaded by `configure.cmd`) |
 | [0.1.0](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.1.0) (pre-release) | `larp.exe` overlay for an existing LarpCity Neo install | A clean [Neo Test 8 FULL](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t8) Windows NVIDIA runtime |
 
-Both are **experimental**. Back up your saves before trying a new version, and keep each version in its own folder. AMD GPUs and Linux are not packaged; the AMD build can be built from source (see [Building](#building)).
+All builds are **experimental**. Back up your saves before trying a new version, and keep each version in its own folder. AMD GPUs and Linux are not packaged; the AMD build can be built from source (see [Building](#building)).
 
-## Getting started (0.2.0)
+## Getting started (0.3.0 Beta 1)
 
 1. Download the `lxlarp-<version>-windows-nvidia.zip` of a release from [Releases](https://github.com/leixner/LXlarp/releases), and check it against the `.sha256` file beside it.
 2. Extract the whole ZIP into a new, writable folder (not inside an older LarpCity or LXlarp++ install).
@@ -36,11 +37,11 @@ LXlarp++ starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its f
 
 | | LXlarp++ | LarpCity Neo |
 |---|---|---|
-| Releases | Versioned packages (`lxlarp-0.2.0`); 0.2.0 is standalone | Test snapshots (`neo-t<N>`) |
+| Releases | Standalone packages since `lxlarp-0.2.0` | Test snapshots (`neo-t<N>`) |
 | Community pull requests | Reviewed and merged here | Not merged |
 | GPUs packaged | Windows NVIDIA | Windows NVIDIA and AMD |
 | Launcher | `LXlarp\LXlarp.exe` | `LarpNeo\LarpNeo.exe` |
-| Window title | `LXlarp++ · v0.2.0` | starts with `LarpCity Neo` |
+| Window title | `LXlarp++ · v0.3.0` | starts with `LarpCity Neo` |
 | Build name in `play.log` and `--version` | `lxlarp-<version> (<commit>)` | `neo-t<N> (<commit>)` |
 | Renderer in the package | the C++ renderer, no Rust linked | per build; Rust on AMD |
 | Opus audio | native libopus in every build | Rust `opus-pure` in the Rust-linked build |
@@ -52,7 +53,7 @@ The program always calls itself `LXlarp++` (window title, `--version`, the first
 
 ## What's in the tree
 
-LarpCity is a Rust program; Neo, and so LXlarp++, is its rewrite in C++23. Parts move from Rust to C++ one at a time, and the 0.2.0 package is C++ only.
+LarpCity is a Rust program; Neo, and so LXlarp++, is its rewrite in C++23. Parts move from Rust to C++ one at a time, and the standalone packages use the C++ runtime.
 
 | Part | Language | Where |
 |---|---|---|

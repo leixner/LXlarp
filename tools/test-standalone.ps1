@@ -19,6 +19,11 @@ foreach ($item in 'LXlarp.exe','bin/larp.exe','bin/standalone.txt','options.ini'
 foreach ($item in 'LarpNeo.exe','bin/launch.ps1','game-dir.txt','cache','data','logs','bin/dlss','bin/D3D12') {
   if (Test-Path -LiteralPath "$pkg\$item") { throw "Unexpected ZIP entry $item" }
 }
+$profile = Get-Content -LiteralPath "$pkg\bin\neo-switches.txt"
+foreach ($flag in 'LARP_SUBMIT_AHEAD=1','LARP_ASYNC_SIGNAL=1','LARP_OPT_FENCE_WAIT=1','LARP_FED_DIRECT=1') {
+  if ($profile -cnotcontains $flag) { throw "Missing $flag" }
+}
+if ($profile -match '^LARP_.*TIMES=') { throw 'Unexpected profiling switch' }
 if (@(Get-ChildItem "$pkg\bin\shader-replace" -Recurse -File).Count -ne 243) { throw 'Incomplete shader pack' }
 & "$pkg\setup-runtime.ps1" -Group base -VerifyOnly
 if ($Graphics) {

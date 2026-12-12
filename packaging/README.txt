@@ -15,6 +15,10 @@ for setup. Playing requires your own compatible game files.
    game_scarlett_master.exe, then choose Play. Allow time for a cold shader
    cache. Series S uses less GPU memory. Back up data before changing versions.
 
+This beta enables an experimental performance profile in bin\neo-switches.txt.
+If you see new rendering problems or hangs, close the game, rename that file
+to neo-switches.disabled and relaunch. Restore the original name to re-enable it.
+
 The launcher keeps game-dir.txt, options.ini, data, cache and logs in this
 folder. After choosing a game folder you can also use series-x.cmd or series-s.cmd.
 
