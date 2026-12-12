@@ -196,8 +196,7 @@ template <class A, class St>
   bool alive = !s.gone.load(std::memory_order_relaxed) && !a.device_removed().has_value();
   for (usize n = 0; n < slots.size(); ++n) {
     const u32 index = slots[n];
-    // Kept to the end of the look, as the Rust keeps it.
-    [[maybe_unused]] const std::optional<Picked> before = picks.take(index);
+    // The existing pick stays alive through the lookup and is replaced only if changed.
     const std::optional<u64> handle = a.handle(*heap, index);
     decltype(a.mirror(*host, index, u64{})) view;
     if (handle) view = a.mirror(*host, index, *handle);
@@ -238,29 +237,23 @@ template <class A, class St>
         now = std::move(p);
       }
     }
-    if (now) picks.put(index, std::move(*now));
+    picks.update(index, std::move(now));
   }
 
-  // Per host copy, the span its picked views cover (Picks' own).
+  // Snapshot is rebuilt only when a copy or an outer range endpoint changes.
   const u32 views = picks.views;
-  std::vector<std::tuple<ShadowRef, u64, u64>> spans;
-  spans.reserve(picks.spans.size());
-  for (const auto& [key, span] : picks.spans) {
-    if (span.from.empty() || span.to.empty()) continue;
-    spans.emplace_back(span.shadow, span.from.begin()->first, span.to.rbegin()->first);
-  }
-  kept.unlock();
-  // In the order of the copies' numbers (the Rust's is a HashMap's).
-  std::ranges::sort(spans, [&a](const auto& x, const auto& y) {
+  const auto spans = picks.published_spans([&a](const auto& x, const auto& y) {
     return std::tuple{a.copy_id(std::get<0>(x)), std::get<1>(x), std::get<2>(x)} <
            std::tuple{a.copy_id(std::get<0>(y)), std::get<1>(y), std::get<2>(y)};
   });
+  kept.unlock();
+  // In copy number order, cached until the set or outer span boundaries change.
   // Memory that is not write-watched is copied whole by every refresh: at
   // most one whole refresh of such a copy a frame, by the copy's number (a
   // copy made where one let go was has never been refreshed).
   {
     const std::lock_guard whole_lock(s.whole_lock);
-    for (const auto& [shadow, from, to] : spans) {
+    for (const auto& [shadow, from, to] : *spans) {
       if (a.unwatched(shadow)) {
         const usize key = static_cast<usize>(a.copy_id(shadow));
         constexpr u64 kEvery = 1;
@@ -271,7 +264,7 @@ template <class A, class St>
     }
   }
   counters::heap_pass_views[0].fetch_add(slots.size(), std::memory_order_relaxed);
-  counters::heap_pass_views[1].fetch_add(spans.size(), std::memory_order_relaxed);
+  counters::heap_pass_views[1].fetch_add(spans->size(), std::memory_order_relaxed);
   counters::heap_buffer_passes.fetch_add(1, std::memory_order_relaxed);
   const auto took = std::chrono::steady_clock::now() - started;
   counters::heap_buffer_micros.fetch_add(
@@ -282,8 +275,8 @@ template <class A, class St>
   if (u64{views} > seen + seen / 2) {
     s.logged.store(views, std::memory_order_relaxed);
     u64 bytes = 0;
-    for (const auto& [shadow, from, to] : spans) bytes += to - from;
-    a.debug_log(slots.size(), views, spans.size(), bytes >> 20,
+    for (const auto& [shadow, from, to] : *spans) bytes += to - from;
+    a.debug_log(slots.size(), views, spans->size(), bytes >> 20,
                 static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
   }
   return gpu;

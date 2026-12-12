@@ -276,7 +276,19 @@ std::optional<Picked> Picks::take(u32 slot) {
           if (e->second == 0) m->erase(e);
         }
       }
-      if (span.from.empty()) spans.erase(s);
+      if (span.from.empty()) {
+        spans.erase(s);
+        spans_dirty = true;
+      } else {
+        if (span.from.find(was.copy->from) == span.from.end() && was.copy->from == span.min_from) {
+          span.min_from = span.from.begin()->first;
+          spans_dirty = true;
+        }
+        if (span.to.find(was.copy->to) == span.to.end() && was.copy->to == span.max_to) {
+          span.max_to = span.to.rbegin()->first;
+          spans_dirty = true;
+        }
+      }
       views -= 1;
     }
   }
@@ -292,13 +304,43 @@ void Picks::put(u32 slot, Picked picked) {
   if (picked.copy) {
     const usize key = reinterpret_cast<usize>(picked.copy->shadow.get());
     auto [s, fresh] = spans.try_emplace(key);
-    if (fresh) s->second.shadow = picked.copy->shadow;
+    if (fresh) {
+      s->second.shadow = picked.copy->shadow;
+      s->second.min_from = picked.copy->from;
+      s->second.max_to = picked.copy->to;
+      spans_dirty = true;
+    } else {
+      if (picked.copy->from < s->second.min_from) {
+        s->second.min_from = picked.copy->from;
+        spans_dirty = true;
+      }
+      if (picked.copy->to > s->second.max_to) {
+        s->second.max_to = picked.copy->to;
+        spans_dirty = true;
+      }
+    }
     s->second.from[picked.copy->from] += 1;
     s->second.to[picked.copy->to] += 1;
     views += 1;
   }
   by_watch[picked.watch].insert(slot);
   slots.insert_or_assign(slot, std::move(picked));
+}
+
+namespace {
+bool same_pick(const Picked& a, const Picked& b) noexcept {
+  if (a.watch != b.watch || a.entry != b.entry || a.copy.has_value() != b.copy.has_value()) return false;
+  if (!a.copy) return true;
+  return a.copy->shadow.get() == b.copy->shadow.get() && a.copy->from == b.copy->from && a.copy->to == b.copy->to;
+}
+}  // namespace
+
+void Picks::update(u32 slot, std::optional<Picked> picked) {
+  const auto current = slots.find(slot);
+  if (current == slots.end() && !picked) return;
+  if (current != slots.end() && picked && same_pick(current->second, *picked)) return;
+  (void)take(slot);
+  if (picked) put(slot, std::move(*picked));
 }
 
 namespace {

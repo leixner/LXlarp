@@ -165,3 +165,46 @@ TEST(draw_heap_heap_buffers) {
     dr::heap_picks().erase(Fake::host_key(f.host_heap));
   }
 }
+
+TEST(draw_heap_picks_skip_unchanged_slots_and_cache_spans) {
+  Fake f;
+  dr::Picks picks;
+  const auto shadow = f.copies[0];
+  dr::Picked first{dr::PickedCopy{shadow, 0x1100, 0x1180}, {0x4000, 0x4100}, 7};
+  picks.update(1, first);
+  CK(picks.slots.size() == 1u && picks.views == 1u && picks.spans_dirty);
+  const auto initial = picks.published_spans([&](const auto& a, const auto& b) {
+    return std::get<1>(a) < std::get<1>(b);
+  });
+  CK(initial->size() == 1u);
+  CK(std::get<1>((*initial)[0]) == 0x1100u && std::get<2>((*initial)[0]) == 0x1180u);
+  CK(!picks.spans_dirty);
+
+  // An identical mirror result leaves all indexes and the published snapshot untouched.
+  picks.update(1, first);
+  CK(picks.slots.size() == 1u && picks.views == 1u && !picks.spans_dirty);
+  CK(picks.published_spans([](const auto&, const auto&) { return false; }) == initial);
+
+  // An interior range changes its counts but not the published outer span.
+  auto interior = first;
+  interior.copy->from = 0x1120;
+  interior.copy->to = 0x1160;
+  picks.update(2, interior);
+  CK(picks.views == 2u && !picks.spans_dirty);
+  CK(picks.published_spans([](const auto&, const auto&) { return false; }) == initial);
+
+  // Expanding and then removing an outer endpoint rebuilds an immutable snapshot.
+  auto expanded = interior;
+  expanded.copy->from = 0x1080;
+  picks.update(2, expanded);
+  CK(picks.spans_dirty);
+  const auto wider = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(wider != initial && std::get<1>((*wider)[0]) == 0x1080u);
+  picks.update(2, std::nullopt);
+  const auto restored = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(*restored == *initial && restored != wider);
+  picks.update(1, std::nullopt);
+  CK(picks.slots.empty() && picks.views == 0u && picks.spans_dirty);
+  const auto empty = picks.published_spans([](const auto&, const auto&) { return false; });
+  CK(empty->empty() && empty != wider && std::get<1>((*wider)[0]) == 0x1080u);
+}

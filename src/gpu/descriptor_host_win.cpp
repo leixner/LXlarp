@@ -1398,9 +1398,27 @@ struct HostHeap::Slot {
 // One of a heap's locks over its made slots, a line of memory of its own.
 struct alignas(64) HostHeap::MadeStripe {
   std::mutex mu;
-};
+  std::atomic<u64> epoch{0};
 
-std::mutex& HostHeap::made_lock(u32 index) const noexcept { return made_locks_[stripes_.at(index)].mu; }
+  // Writers are serialized by mu. Publish an even epoch only after the
+  // descriptor, its resource and its shift have all been installed. This
+  // also covers remakes that leave the record key unchanged.
+  struct Write {
+    std::lock_guard<std::mutex> lock;
+    std::atomic<u64>* epoch;
+    u64 before = 0;
+    Write(MadeStripe& stripe, bool track) : lock(stripe.mu), epoch(track ? &stripe.epoch : nullptr) {
+      if (epoch) {
+        before = epoch->load(std::memory_order_relaxed);
+        epoch->store(before + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+      }
+    }
+    ~Write() {
+      if (epoch) epoch->store(before + 2, std::memory_order_release);
+    }
+  };
+};
 
 namespace {
 
@@ -1548,6 +1566,8 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
       if (bad == std::errc{} && end == value + n && first != end) mode = parsed;
     }
   }
+  char hits[2]{};
+  hh.draw_hits_ = GetEnvironmentVariableA("LARP_DRAW_VIEW_HITS", hits, sizeof hits) == 1 && hits[0] == '1';
   hh.stripes_ = Stripes(fitted, mode);
   hh.made_locks_.reset(new MadeStripe[hh.stripes_.len()]);
   hh.made_.reset(new std::atomic<u64>[fitted]());
@@ -1733,7 +1753,7 @@ void HostHeap::set_shift(u32 index, u32 shift) const noexcept { write_shift(shif
 // and the slot is made null only then: the decision and the null are one
 // step to every making.
 bool HostHeap::unmake_shown(u32 index, u64 handle, ID3D12Resource* texture) const {
-  std::lock_guard lock(made_lock(index));
+  MadeStripe::Write lock(made_locks_[stripes_.at(index)], draw_hits_);
   bool shows = false;
   if (index < kept_count_) {
     const SlotLock slot(kept_[index].lock);
@@ -1752,7 +1772,7 @@ bool HostHeap::keeps(u32 index) const {
 }
 
 void HostHeap::apart(u32 index, void (*f)(void* context), void* context) const {
-  std::lock_guard lock(made_lock(index));
+  MadeStripe::Write lock(made_locks_[stripes_.at(index)], draw_hits_);
   f(context);
 }
 
@@ -2006,8 +2026,28 @@ std::optional<View> HostHeap::make_from(u32 index, u64 handle, By by, bool again
                log_arg("count", count_), log_arg("for_draw", for_draw));
     return std::nullopt;
   }
-  std::lock_guard lock(made_lock(index));
+  MadeStripe& stripe = made_locks_[stripes_.at(index)];
   std::atomic<u64>& made = made_[index];
+  // Only speculate on an unchanged draw. read_record protects the title
+  // words, view_at validates the generation, and the stripe epoch catches
+  // a concurrent remake, unmake or registry edit. Never mutate on a hit.
+  if (draw_hits_ && for_draw && !again) {
+    const u64 before = stripe.epoch.load(std::memory_order_acquire);
+    if ((before & 1) == 0) {
+      const u64 published = made.load(std::memory_order_relaxed);
+      if (published != 0 && published != kRemadeAway) {
+        u32 record[3];
+        read_record(handle, record);
+        if (record[0] == kViewTag && published == ((u64{record[2]} << 32) | record[1])) {
+          if (auto hit = view_at(record[1], record[2])) {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (stripe.epoch.load(std::memory_order_relaxed) == before) return hit;
+          }
+        }
+      }
+    }
+  }
+  MadeStripe::Write lock(stripe, draw_hits_);
   std::atomic<u8>& null_kind = null_kind_[index];
   const u64 prev_made = made.load(std::memory_order_relaxed);
   u32 words[3];

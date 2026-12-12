@@ -964,6 +964,9 @@ TEST(gpu_pipeline_warm_manifest) {
   CHECK(mf::detail::affects_blobs("LARP_SHADER_REPLACE") && mf::detail::affects_blobs("LARP_PIPELINE_BLOBS"));
   CHECK(!mf::detail::affects_blobs("LARP_TRACY_FINE") && !mf::detail::affects_blobs("LARP_TRACY_WAIT"));
 
+  for (const auto key : {"LARP_DRAW_VIEW_HITS", "LARP_COPY_MEMO", "LARP_TEXTURE_AT_CACHE", "LARP_DESCRIPTOR_STRIPES"})
+    CHECK(!mf::detail::affects_blobs(key));
+
   // The file round-trips and reads safely.
   const auto name = [](u8 n) {
     std::array<u8, 16> a;
