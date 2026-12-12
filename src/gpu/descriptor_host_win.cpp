@@ -17,6 +17,8 @@
 #include "larp/gpu/sampler.h"
 
 namespace larp::gpu::descriptor::host {
+bool in_texture_desc(const D3D12_RESOURCE_DESC& d, const std::array<u32, 10>& words, usize at, bool unordered);
+
 namespace {
 
 static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) == 40 && sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) == 40);
@@ -379,8 +381,7 @@ bool stores(u32 format, bool unordered) {
 // texture's format.
 // shortcut: such a view (sRGB of UNORM, say) reads without its conversion;
 // cast with castable formats if colors come out wrong.
-bool fits(ID3D12Resource* texture, DXGI_FORMAT* format, bool unordered, std::span<const u32> casts) {
-  const D3D12_RESOURCE_DESC d = texture->GetDesc();
+bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, std::span<const u32> casts) {
   const bool allowed = unordered ? (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0
                                  : (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
   const u32 own = static_cast<u32>(d.Format);
@@ -654,7 +655,8 @@ std::optional<std::pair<Kept, std::shared_ptr<void>>> make_event_found(usize at,
   ID3D12Resource* const texture = found.texture;
   if (texture == nullptr) return std::nullopt;
   D3D12_SHADER_RESOURCE_VIEW_DESC desc = srv_desc(found.words);
-  if (!fits(texture, &desc.Format, false, {}) || !in_texture(texture, view_words(desc), 4, false))
+  const D3D12_RESOURCE_DESC res_desc = texture->GetDesc();
+  if (!fits(res_desc, &desc.Format, false, {}) || !in_texture_desc(res_desc, view_words(desc), 4, false))
     return std::nullopt;
   // A live texture and a slot of our heap.
   dev->CreateShaderResourceView(texture, &desc, cpu_handle(at));
@@ -1107,8 +1109,7 @@ std::optional<BufferCopy> buffer_copy_by(const View& v) {
   return std::move(watched->copy);
 }
 
-bool in_texture(ID3D12Resource* texture, const std::array<u32, 10>& words, usize at, bool unordered) {
-  const D3D12_RESOURCE_DESC d = texture->GetDesc();
+bool in_texture_desc(const D3D12_RESOURCE_DESC& d, const std::array<u32, 10>& words, usize at, bool unordered) {
   const u32 mips = std::max<u32>(d.MipLevels, 1);
   const u32 depth = std::max<u32>(d.DepthOrArraySize, 1);
   const auto within = [](u32 first, u32 count, u32 of) {
@@ -1156,6 +1157,10 @@ bool in_texture(ID3D12Resource* texture, const std::array<u32, 10>& words, usize
                     log_arg("format", static_cast<u32>(d.Format)));
   }
   return ok;
+}
+
+bool in_texture(ID3D12Resource* texture, const std::array<u32, 10>& words, usize at, bool unordered) {
+  return in_texture_desc(texture->GetDesc(), words, at, unordered);
 }
 
 std::expected<std::pair<u64, u32>, NotFed> fed_bytes(const std::array<u32, 14>& resource,
@@ -1207,8 +1212,9 @@ std::optional<MadeView> make(const View& v, usize at) {
       ID3D12Resource* const texture = copy->texture;
       std::optional<D3D12_SHADER_RESOURCE_VIEW_DESC> desc;
       if (s->desc) desc = srv_desc(*s->desc);
-      if (!fits(texture, desc ? &desc->Format : nullptr, false, copy->casts())) return std::nullopt;
-      if (desc && !in_texture(texture, view_words(*desc), 4, false)) return std::nullopt;
+      const D3D12_RESOURCE_DESC res_desc = texture->GetDesc();
+      if (!fits(res_desc, desc ? &desc->Format : nullptr, false, copy->casts())) return std::nullopt;
+      if (desc && !in_texture_desc(res_desc, view_words(*desc), 4, false)) return std::nullopt;
       // A live texture and a slot of our heap.
       dev->CreateShaderResourceView(texture, desc ? &*desc : nullptr, cpu_handle(at));
       return MadeView{Kept(texture), 0};
@@ -1256,8 +1262,9 @@ std::optional<MadeView> make(const View& v, usize at) {
       desc = twin_view;
       texture = twin;
     }
-    if (!fits(texture, desc ? &desc->Format : nullptr, true, {})) return std::nullopt;
-    if (desc && !in_texture(texture, view_words(*desc), 2, true)) return std::nullopt;
+    const D3D12_RESOURCE_DESC res_desc = texture->GetDesc();
+    if (!fits(res_desc, desc ? &desc->Format : nullptr, true, {})) return std::nullopt;
+    if (desc && !in_texture_desc(res_desc, view_words(*desc), 2, true)) return std::nullopt;
     // A live texture and a slot of our heap.
     dev->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, cpu_handle(at));
     return MadeView{Kept(texture), 0};

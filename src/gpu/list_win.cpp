@@ -923,22 +923,38 @@ u32 barrier(This self, u32 count, const Barrier* barriers) {
   const HostList* const list = host_list(self);
   if (list != nullptr && barriers != nullptr) {
     const std::span<const Barrier> given(barriers, count);
-    std::vector<Barrier> host;
+    // Avoid a heap allocation on the common small-batch path.
+    std::array<Barrier, 16> stack_host{};
+    usize stack_n = 0;
+    std::vector<Barrier> heap_host;
+    auto push = [&](const Barrier& h) {
+      if (heap_host.empty() && stack_n < stack_host.size()) {
+        stack_host[stack_n++] = h;
+      } else {
+        if (heap_host.empty()) {
+          heap_host.reserve(given.size() + 1);
+          heap_host.insert(heap_host.end(), stack_host.begin(), stack_host.begin() + static_cast<std::ptrdiff_t>(stack_n));
+        }
+        heap_host.push_back(h);
+      }
+    };
     for (const Barrier& b : given)
-      if (const auto h = host_barrier(list, b)) host.push_back(*h);
+      if (const auto h = host_barrier(list, b)) push(*h);
     // Buffers have host copies, not resources the barrier can name: a
     // barrier on one waits for every shader write before it.
     const bool buffers = std::any_of(given.begin(), given.end(), [](const Barrier& b) {
       return b.kind != 1 && b.first != nullptr && resource::buffer_bytes(b.first).has_value();
     });
-    if (buffers) host.push_back(kUavBarrier);
-    if (!host.empty()) {
+    if (buffers) push(kUavBarrier);
+    const Barrier* const data = heap_host.empty() ? stack_host.data() : heap_host.data();
+    const usize n = heap_host.empty() ? stack_n : heap_host.size();
+    if (n != 0) {
       hl::noted_barrier(list);
       // The same layout; borrowed resource pointers, never released through
       // this array.
       if (ID3D12GraphicsCommandList* const commands = hl::commands(list))
-        commands->ResourceBarrier(static_cast<UINT>(host.size()),
-                                  reinterpret_cast<const D3D12_RESOURCE_BARRIER*>(host.data()));
+        commands->ResourceBarrier(static_cast<UINT>(n),
+                                  reinterpret_cast<const D3D12_RESOURCE_BARRIER*>(data));
     }
   }
   return 0;
@@ -2047,7 +2063,7 @@ const std::array<object::Fn, 160> kNewerListFunctions = list_table(true);
 
 void set_list_hooks(const ListHooks& h) noexcept { g_hooks.store(new ListHooks(h), std::memory_order_release); }
 
-ListHooks list_hooks() noexcept { return hooks(); }
+const ListHooks& list_hooks() noexcept { return hooks(); }
 
 Hresult create_allocator(This, u32 kind, const Iid* iid, This* out) {
   auto* const allocator = new Allocator{object::Object(kAllocatorFunctions.data()), kind};

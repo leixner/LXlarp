@@ -14,9 +14,14 @@ namespace larp::gpu::draw {
 
 namespace {
 
-ID3D12GraphicsCommandList* commands(const HostList* list) {
-  const auto hooks = list::list_hooks();
+ID3D12GraphicsCommandList* commands(const HostList* list) noexcept {
+  const auto& hooks = list::list_hooks();
   return hooks.host_list_commands != nullptr ? hooks.host_list_commands(list) : nullptr;
+}
+
+ID3D12GraphicsCommandList7* commands7(const HostList* list) noexcept {
+  const auto& hooks = list::list_hooks();
+  return hooks.host_list_commands7 != nullptr ? hooks.host_list_commands7(list) : nullptr;
 }
 
 void root_argument(const HostList* list, bool compute, u32 param, Arg kind, u64 value) {
@@ -73,10 +78,12 @@ void set_stencil_ref(const HostList* list, u32 reference) {
 }
 
 void set_depth_bounds(const HostList* list, f32 min, f32 max) {
+  if (ID3D12GraphicsCommandList7* const l7 = commands7(list)) {
+    l7->OMSetDepthBounds(min, max);
+    return;
+  }
   ID3D12GraphicsCommandList* const l = commands(list);
   if (l == nullptr) return;
-  // (host.rs keeps the list's ID3D12GraphicsCommandList7; asked here until
-  // it is ported.)
   ID3D12GraphicsCommandList1* l1 = nullptr;
   if (SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l1)))) {
     l1->OMSetDepthBounds(min, max);
@@ -169,10 +176,10 @@ void dispatch(const HostList* list, u32 x, u32 y, u32 z) {
   if (ID3D12GraphicsCommandList* const l = commands(list)) l->Dispatch(x, y, z);
 }
 
-// The list as an ID3D12GraphicsCommandList6 (the Rust's cast). One object:
-// the reference the query adds is let go at once, the host list's own
-// keeps it.
+// The list as an ID3D12GraphicsCommandList6 (the Rust's cast). Uses the host
+// list's cached ID3D12GraphicsCommandList7 directly when available.
 ID3D12GraphicsCommandList6* mesh_commands(const HostList* list) {
+  if (ID3D12GraphicsCommandList7* const l7 = commands7(list)) return l7;
   ID3D12GraphicsCommandList* const l = commands(list);
   if (l == nullptr) return nullptr;
   ID3D12GraphicsCommandList6* l6 = nullptr;

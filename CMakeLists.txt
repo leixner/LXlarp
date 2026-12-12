@@ -451,14 +451,15 @@ target_sources(larp_gpu PRIVATE src/gpu/mfg.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/ffx_win.cpp>
   )  # larp_gpu: presentation
 # The overlay's text beyond its own font and the small performance panel are drawn with GDI; F9 is polled.
-option(LXLARP_GPU_LTCG "Enable MSVC link-time optimization for GPU recording and submission" OFF)
+option(LXLARP_GPU_LTCG "Enable MSVC link-time optimization across larp_gpu" OFF)
 if(LXLARP_GPU_LTCG AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-  set_source_files_properties(
-    src/gpu/draw.cpp src/gpu/host_submit.cpp src/gpu/host_texsends.cpp
-    src/gpu/host_texsends_win.cpp src/gpu/queue_win.cpp src/gpu/submit_ahead.cpp
-    PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:/GL>")
+  target_compile_options(larp_gpu PRIVATE "$<$<CONFIG:Release,RelWithDebInfo>:/GL>")
   set_property(TARGET larp_gpu APPEND PROPERTY STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:/LTCG>")
   target_link_options(larp_gpu INTERFACE "$<$<CONFIG:Release,RelWithDebInfo>:/LTCG;/INCREMENTAL:NO>")
+endif()
+option(LXLARP_AVX2 "Enable AVX2 code generation (/arch:AVX2) on larp_gpu in release builds" OFF)
+if(LXLARP_AVX2 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  target_compile_options(larp_gpu PRIVATE "$<$<CONFIG:Release,RelWithDebInfo>:/arch:AVX2>")
 endif()
 target_link_libraries(larp_gpu PUBLIC $<$<PLATFORM_ID:Windows>:gdi32> $<$<PLATFORM_ID:Windows>:user32>)
 

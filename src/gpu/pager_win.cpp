@@ -828,6 +828,7 @@ template <usize N>
 struct FreeSignal {
   std::array<std::atomic<u64>, N> generations{};
   std::array<std::atomic<usize>, N> waiters{};
+  std::atomic<usize> total_waiters{0};
   std::mutex mu;
   std::condition_variable cv;
 
@@ -835,9 +836,11 @@ struct FreeSignal {
   void notify_up_to(usize count) {
     const usize limit = count < N ? count : N;
     if (limit == 0) return;
-    for (usize i = 0; i < limit; ++i) generations[i].fetch_add(1, std::memory_order_seq_cst);
+    for (usize i = 0; i < limit; ++i) generations[i].fetch_add(1, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (total_waiters.load(std::memory_order_relaxed) == 0) return;
     bool any = false;
-    for (usize i = 0; i < limit; ++i) any = any || waiters[i].load(std::memory_order_seq_cst) != 0;
+    for (usize i = 0; i < limit; ++i) any = any || waiters[i].load(std::memory_order_relaxed) != 0;
     if (any) {
       { const std::lock_guard g(mu); }
       cv.notify_all();
@@ -845,11 +848,13 @@ struct FreeSignal {
   }
   void wait(usize i, u64 epoch_seen, std::chrono::nanoseconds backoff, void (*on_enter_wait)(void*), void* context) {
     std::unique_lock g(mu);
-    waiters[i].fetch_add(1, std::memory_order_seq_cst);
-    if (generations[i].load(std::memory_order_seq_cst) == epoch_seen) {
+    waiters[i].fetch_add(1, std::memory_order_relaxed);
+    total_waiters.fetch_add(1, std::memory_order_seq_cst);
+    if (generations[i].load(std::memory_order_acquire) == epoch_seen) {
       if (on_enter_wait != nullptr) on_enter_wait(context);
       cv.wait_for(g, backoff, [&] { return generations[i].load(std::memory_order_acquire) != epoch_seen; });
     }
+    total_waiters.fetch_sub(1, std::memory_order_relaxed);
     waiters[i].fetch_sub(1, std::memory_order_release);
   }
   usize waiting(usize i) {

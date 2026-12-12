@@ -41,6 +41,7 @@
 #include "larp/gpu/resource.h"
 
 struct ID3D12GraphicsCommandList;
+struct ID3D12GraphicsCommandList7;
 struct ID3D12Resource;
 struct D3D12_RENDER_TARGET_VIEW_DESC;
 struct D3D12_DEPTH_STENCIL_VIEW_DESC;
@@ -270,7 +271,8 @@ struct ListHooks {
   usize (*host_rtv)(u32 slot, ID3D12Resource* texture, const D3D12_RENDER_TARGET_VIEW_DESC* desc) = nullptr;
   usize (*host_dsv)(ID3D12Resource* texture, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc) = nullptr;
   // --- host.rs: HostList ---
-  ID3D12GraphicsCommandList* (*host_list_commands)(const HostList* list) = nullptr;  // HostList::list (borrowed)
+  ID3D12GraphicsCommandList* (*host_list_commands)(const HostList* list) = nullptr;    // HostList::list (borrowed)
+  ID3D12GraphicsCommandList7* (*host_list_commands7)(const HostList* list) = nullptr;  // HostList::list7 (borrowed)
   void (*host_list_open)(const HostList* list) = nullptr;
   void (*host_list_close)(const HostList* list) = nullptr;
   void (*host_list_reset)(const HostList* list) = nullptr;
@@ -389,7 +391,7 @@ struct ListHooks {
   void (*dlssfg_discard_recording)(This list) = nullptr;
 };
 void set_list_hooks(const ListHooks& hooks) noexcept;
-[[nodiscard]] ListHooks list_hooks() noexcept;
+[[nodiscard]] const ListHooks& list_hooks() noexcept;
 
 // Installs the lists into the queues (QueueHooks' list entries), keeping the
 // other hooks.

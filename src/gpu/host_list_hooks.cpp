@@ -18,6 +18,7 @@ void fill_list_hooks() noexcept {
   list::ListHooks l = list::list_hooks();
   l.host_list_mark_title = [](HostList* h) { h->mark_title(); };
   l.host_list_commands = [](const HostList* h) { return h->list; };
+  l.host_list_commands7 = [](const HostList* h) { return h->list7; };
   l.host_list_open = [](const HostList* h) { h->open(); };
   l.host_list_close = [](const HostList* h) { h->close(); };
   l.host_list_reset = [](const HostList* h) { h->reset(); };

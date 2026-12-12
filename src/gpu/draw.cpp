@@ -31,9 +31,9 @@ void set_draw_hooks(const DrawHooks& hooks) noexcept { g_hooks = hooks; }
 const DrawHooks& draw_hooks() noexcept { return g_hooks; }
 
 namespace counters {
-std::atomic<u64> drawn{0};
-std::atomic<u64> dropped{0};
-std::atomic<u64> dispatched{0};
+alignas(64) std::atomic<u64> drawn{0};
+alignas(64) std::atomic<u64> dropped{0};
+alignas(64) std::atomic<u64> dispatched{0};
 std::atomic<u64> heap_buffer_passes{0};
 std::atomic<u64> heap_buffer_micros{0};
 std::array<std::atomic<u64>, 2> heap_pass_views{};

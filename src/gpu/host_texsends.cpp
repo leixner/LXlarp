@@ -78,17 +78,19 @@ bool parallel_mirrors_enabled() noexcept {
 
 struct MirrorBatch {
   const std::vector<u64>& handles;
+  void (*fn)(u64) = nullptr;
   std::atomic<usize> next{0};
 };
 
 void make_mirror_chunks(MirrorBatch& batch) noexcept {
-  constexpr usize kChunk = 8;
+  constexpr usize kChunk = 4;
   const usize count = batch.handles.size();
+  const auto fn = batch.fn;
   for (;;) {
     const usize first = batch.next.fetch_add(kChunk, std::memory_order_relaxed);
     if (first >= count) return;
     const usize last = std::min(first + kChunk, count);
-    for (usize i = first; i < last; ++i) t().mirror_now(batch.handles[i]);
+    for (usize i = first; i < last; ++i) fn(batch.handles[i]);
   }
 }
 
@@ -99,17 +101,18 @@ void CALLBACK make_mirror_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) n
 // The drain owns the handles until every callback has returned. Windows'
 // thread pool reuses its workers across drains, avoiding a fresh OS thread
 // for every streamed texture batch. The caller also claims chunks.
-void mirror_drain_handles(const std::vector<u64>& handles) {
-  constexpr usize kFewest = 32;
+void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool log_first) {
+  constexpr usize kFewest = 16;
   if (handles.size() < kFewest || !parallel_mirrors_enabled()) {
-    for (u64 handle : handles) t().mirror_now(handle);
+    for (u64 handle : handles) fn(handle);
     return;
   }
 
-  MirrorBatch batch{handles};
-  std::array<PTP_WORK, 2> work{};
+  MirrorBatch batch{handles, fn};
+  std::array<PTP_WORK, 4> work{};
+  const usize target = handles.size() >= 32 ? work.size() : usize{2};
   usize submitted = 0;
-  for (; submitted < work.size(); ++submitted) {
+  for (; submitted < target; ++submitted) {
     work[submitted] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
     if (work[submitted] == nullptr) break;
     SubmitThreadpoolWork(work[submitted]);
@@ -124,11 +127,17 @@ void mirror_drain_handles(const std::vector<u64>& handles) {
     WaitForThreadpoolWorkCallbacks(work[i], FALSE);
     CloseThreadpoolWork(work[i]);
   }
-  static std::once_flag first;
-  std::call_once(first, [&] {
-    log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
-                                                       handles.size(), submitted));
-  });
+  if (log_first) {
+    static std::once_flag first;
+    std::call_once(first, [&] {
+      log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
+                                                         handles.size(), submitted));
+    });
+  }
+}
+
+void mirror_drain_handles(const std::vector<u64>& handles) {
+  run_parallel_handles(handles, [](u64 handle) { t().mirror_now(handle); }, true);
 }
 }  // namespace
 
@@ -416,11 +425,15 @@ void mips_send(Host& host, u64 number) {
     }
   }
   ops.clear();
+  std::vector<u64> remakes;
   for (auto& each : shows) {
     auto [handle, hosted] = std::move(each);
     const std::vector<u64> slots = t().slots_showing(handle);
     t().mips_remade(slots.size());
-    for (const u64 slot : slots) t().remake(slot);
+    remakes.insert(remakes.end(), slots.begin(), slots.end());
+  }
+  if (!remakes.empty()) {
+    run_parallel_handles(remakes, [](u64 slot) { t().remake(slot); }, false);
   }
 }
 
