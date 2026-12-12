@@ -17,6 +17,7 @@
 #include "larp/gpu/host_retire.h"
 #include "larp/gpu/host_settle.h"
 #include "larp/gpu/queues.h"
+#include "larp/gpu/async_route.h"
 #include "larp/gpu/submitzones.h"
 
 namespace larp::gpu::host {
@@ -179,7 +180,7 @@ void behind_fetch(Host& host) {
   }
   if (fence.get() == nullptr) return;
   if (k.completed(fence.get()) >= value) return;
-  if (const auto r = k.wait(host.queues[queues::kCompute], fence.get(), value); !r) {
+  if (const auto r = k.wait(submission_queue(host, queues::kCompute), fence.get(), value); !r) {
     k.fail(std::format("the compute queue could not be told to wait for the relay's fetch ({})", error_text(r.error())));
     return;
   }

@@ -28,7 +28,7 @@
 
 namespace larp::launcher {
 
-enum class Flavor : unsigned char { Nvidia, Amd };
+enum class Flavor : unsigned char { Nvidia, Amd, NativeAmd };
 enum class Console : unsigned char { SeriesX, SeriesS };
 enum class Input : unsigned char { Auto, Gamepad, KeyboardMouse };
 

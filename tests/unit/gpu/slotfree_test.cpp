@@ -3,6 +3,7 @@
 // pushed early past kLimit). The module's calls are refdiffed as gpu-queues-slotfree.
 #include "larp/gpu/slotfree.h"
 
+#include <cstdlib>
 #include <string_view>
 
 #include "check.h"
@@ -25,6 +26,12 @@ TEST(gpu_queues_one_queue_flag_trims_unicode_white_space) {
   CK(qs::other(qs::kGraphics) == qs::kCompute && qs::other(qs::kCompute) == qs::kGraphics);
   CK(std::string_view(qs::name(qs::kCompute)) == "compute" && std::string_view(qs::name(qs::kGraphics)) == "graphics");
   CK(qs::for_kind(0) == qs::kGraphics);
+  if (std::getenv("LARP_TEST_SHARED_ROUTE")) {
+    CK(qs::one());
+    CK(qs::for_kind(2) == qs::kGraphics);
+  } else {
+    CK(qs::for_kind(2) == (qs::one() ? qs::kGraphics : qs::kCompute));
+  }
 }
 
 TEST(gpu_slotfree_a_slot_waits_three_frames_and_its_submissions) {

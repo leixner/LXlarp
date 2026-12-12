@@ -17,6 +17,7 @@
 #include "larp/gpu/draw_tables.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/pipeline.h"
+#include "larp/shader/emit/shader.h"
 
 namespace larp::gpu::draw {
 
@@ -97,6 +98,13 @@ struct BindReal {
   static void sampler_tables(const State& st, const HostList* list, std::span<const shader::UsedResource> used,
                              bool compute) {
     draw::sampler_tables(st, list, used, compute);
+  }
+  static u32 table_word(const State& st, bool compute, u8 slot, u32 dword,
+                        std::span<const std::pair<u8, u32>> made) {
+    if (const auto word = direct_table_word(st, compute, slot, dword, made)) return *word;
+    static std::once_flag flag;
+    warn_once(flag, "draw: unbound direct table entry, using the null view");
+    return shader::emit::shader::view_title_limit();
   }
   static std::optional<TableRoot> table_root(State& st, const HostList* list, bool compute,
                                              const shader::resource::TableCbv& view,

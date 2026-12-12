@@ -658,7 +658,7 @@ class HostHeap {
   [[nodiscard]] std::optional<u32> dynamic(u32 n) const;
   // Where the `size` bytes at title address `address` lie in the heap view,
   // in units of 16 bytes, if they lie in it on 16 bytes.
-  [[nodiscard]] std::optional<u32> heap_view(u64 address, u32 size) const;
+  [[nodiscard]] std::optional<u32> heap_view(u64 address, u32 size, bool constants = false) const;
   // The null slot that ends the title's slots in a view heap.
   [[nodiscard]] u32 title_null() const noexcept { return dynamic_base_ - 1; }
   // The title slots this heap has host slots for.
@@ -746,6 +746,7 @@ class HostHeap {
   mutable std::array<std::atomic<u64>, 2> heap_view_{};
   mutable std::mutex heap_view_mu_;
   mutable bool heap_view_tried_ = false;
+  mutable u32 heap_page_count_ = 0;  // Published with heap_view_[1].
   // The record (view index and generation) each slot was last made from,
   // each under the lock its slot maps to (`stripes_`), so the recording
   // threads do not all wait on one lock. A slot's lock is held by every

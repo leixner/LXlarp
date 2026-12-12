@@ -6,7 +6,9 @@
 // cover, an unwatched copy at most once a frame. Through the templates with
 // a stand-in of what they ask. The refdiff mode gpu-draw-heap runs them
 // against the Rust's lines.
+#include <algorithm>
 #include <array>
+#include <random>
 #include <memory>
 #include <optional>
 #include <set>
@@ -209,40 +211,55 @@ TEST(draw_heap_picks_skip_unchanged_slots_and_cache_spans) {
   CK(empty->empty() && empty != wider && std::get<1>((*wider)[0]) == 0x1080u);
 }
 
-TEST(draw_heap_picks_index_changed_ranges) {
+TEST(draw_heap_changed_slots_match_full_scan) {
+  using Range = std::pair<u64, u64>;
   dr::Picks picks;
-  const u64 bucket = dr::Picks::kWatchBucketBytes;
-  auto add = [&](u32 slot, u64 from, u64 to) {
-    picks.update(slot, dr::Picked{std::nullopt, {from, to}, std::nullopt});
+  std::map<u32, Range> expected;
+  constexpr u64 page = dr::Picks::kPage;
+  const auto put = [&](u32 slot, Range range) {
+    (void)picks.take(slot);
+    picks.put(slot, dr::Picked{{}, range, {}});
+    expected[slot] = range;
   };
-  add(1, 0x100, 0x180);                         // same bucket
-  add(2, bucket - 8, bucket + 8);               // straddles a bucket edge
-  add(3, 2 * bucket, 2 * bucket + 0x100);       // neighboring bucket
-  add(4, 0x100, 0x180);                         // duplicate watch, distinct slot
-  add(5, 4 * bucket, 9 * bucket + 1);           // broad watch fallback
-  add(6, 8 * bucket, 8 * bucket);               // empty watch is never a match
+  const auto verify = [&](std::vector<Range> changes) {
+    dr::joined(changes);
+    std::vector<u32> want{9999}, got{9999};
+    for (const auto& [slot, watch] : expected)
+      if (dr::meets(changes, watch)) want.push_back(slot);
+    picks.changed_slots(changes, got);
+    std::ranges::sort(want);
+    std::ranges::sort(got);
+    CK(want == got);
+  };
+  put(1, {page - 1, 6 * page});
+  put(2, {page, page + 1});
+  put(3, {page, page + 1});
+  put(4, {~u64{0} - 1, ~u64{0}});
+  put(5, {0, 1});
+  verify({});
+  verify({{17, 17}});
+  verify({{0, page}, {6 * page, 7 * page}});
+  verify({{5 * page, 5 * page + 1}});
+  verify({{~u64{0} - 1, ~u64{0}}});
+  put(2, {page - 1, 6 * page});
+  verify({{page, page + 1}});
+  std::mt19937_64 rng(8675309);
+  const auto interval = [&]() -> Range {
+    const u64 start = rng() % (96 * page);
+    return {start, start + rng() % (3 * page)};
+  };
+  for (u32 i = 0; i < 4096; ++i) {
+    const u32 slot = static_cast<u32>(rng() % 512);
+    if (i % 5 == 0) {
+      (void)picks.take(slot);
+      expected.erase(slot);
+    } else {
+      put(slot, i % 3 == 0 ? Range{12, 25} : interval());
+    }
+    if (i % 8 == 0) verify({interval(), interval(), {17, 18}, interval()});
+  }
+  verify({{0, ~u64{0}}});
+  for (const auto& item : expected) (void)picks.take(item.first);
+  CK(picks.pages.empty() && picks.by_watch.empty() && picks.slots.empty());
 
-  const std::array edge{std::pair<u64, u64>{0x180, 0x200}};
-  CK(picks.slots_meeting(edge).empty());  // half-open edge only
-  const std::array overlap{std::pair<u64, u64>{bucket - 4, bucket + 4},
-                           std::pair<u64, u64>{bucket + 2, bucket + 12}};
-  const auto found = picks.slots_meeting(overlap);
-  CK(found.size() == 1u && found[0] == 2u);  // overlapping changes still return a slot once
-
-  const std::array broad_query{std::pair<u64, u64>{5 * bucket, 5 * bucket + 1}};
-  const auto broad = picks.slots_meeting(broad_query);
-  CK(broad.size() == 1u && broad[0] == 5u);
-  const std::array large_query{std::pair<u64, u64>{0, 8 * bucket}};
-  const auto large = picks.slots_meeting(large_query);  // >4 buckets uses exact-filtered full fallback
-  CK((std::set<u32>(large.begin(), large.end()) == std::set<u32>{1, 2, 3, 4, 5}));
-
-  picks.update(1, std::nullopt);
-  picks.update(4, std::nullopt);
-  const std::array removed_watch{std::pair<u64, u64>{0x100, 0x180}};
-  CK(picks.slots_meeting(removed_watch).empty());
-  picks.update(5, std::nullopt);
-  CK(picks.broad_watches.empty() && picks.slots_meeting(broad_query).empty());
-  CK(picks.watch_buckets.at(0).size() == 1);
-  picks.update(2, std::nullopt);
-  CK(picks.watch_buckets.find(0) == picks.watch_buckets.end());
 }

@@ -57,6 +57,11 @@ inline constexpr u64 kSmallCard = u64{10} << 30;
 // The heap size the allocator was made with (kBlock before it is made).
 [[nodiscard]] u64 block() noexcept;
 
+// LARP_TEXTURE_PACK=1 separates ordinary textures through 4 MiB from
+// larger ones. These and the 4 KiB placement pool use smaller heaps.
+inline constexpr u64 kPackedBlock = u64{8} << 20;
+bool packed() noexcept;
+
 // A host texture of `desc` (the host's layout) in `state`
 // (D3D12_RESOURCE_STATES), placed in a piece of a heap of the allocator's.
 // Null, said once, if the allocator or the host refuses it. The caller owns

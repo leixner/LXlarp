@@ -122,7 +122,9 @@ class ListRef {
 
 // host.rs's Small: a list of ours sent ahead of a submission, open, and the lease of its allocator (members in
 // reverse so that they go in the Rust's order: the lease, then the list).
+struct ScatterScratch;
 struct Small {
+  std::shared_ptr<ScatterScratch> scatter;
   ListRef list;
   std::unique_ptr<list::HeldLease> lease;
 };
@@ -136,6 +138,7 @@ struct SmallList {
 };
 // CopyList: (submission, lease, list).
 struct CopyList {
+  std::shared_ptr<ScatterScratch> scatter;
   ListRef list;
   std::unique_ptr<list::HeldLease> lease;
   u64 number = 0;
@@ -164,6 +167,7 @@ struct ListPools {
   std::mutex small_mu;
   std::vector<SmallList> small_lists;  // SMALL_LISTS
   std::mutex copy_mu;
+  std::atomic<u64> scatter_records{}, scatter_lists{};
   std::vector<CopyList> copy_lists;  // COPY_LISTS
   // Copies sent to the copy queue its fence is not yet signalled behind.
   std::atomic<bool> copies_unsignalled{false};  // COPIES_UNSIGNALLED

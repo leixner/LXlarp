@@ -8,6 +8,8 @@
 #include <d3d12.h>
 
 #include <algorithm>
+#include <bit>
+#include <tuple>
 #include <cstdio>
 #include <format>
 #include <functional>
@@ -19,6 +21,7 @@
 #include "larp/core/prof.h"
 #include "larp/gpu/pipeline_parts.h"
 #include "larp/gpu/mesh_pair.h"
+#include "larp/gpu/live_pipeline.h"
 #include "larp/gpu/pipeline_state.h"
 #include "larp/gpu/root.h"
 #include "larp/gpu/shader_cache.h"
@@ -52,7 +55,8 @@ Plan Plan::of(const Translated& t) {
     if (u.root == RootType::Table) plan.table_used.push_back(u);
   std::vector<u8> slots;
   for (const UserData& u : host.user_data)
-    if (u.root == RootType::Table) slots.push_back(u.slot);
+    if (u.root == RootType::Table || static_cast<u32>(u.root) == shader::resource::kUserTableWord)
+      slots.push_back(u.slot);
   for (const shader::UsedResource& u : plan.table_used) slots.push_back(u.slot);
   for (const auto& v : host.table_cbvs) slots.push_back(v.slot);
   std::ranges::sort(slots);
@@ -90,7 +94,7 @@ Plan Plan::of(const Translated& t) {
     plan.tables.push_back(std::move(table));
   }
   const auto reads = [&](u8 slot) { return std::ranges::find(host.root_srvs, slot) != host.root_srvs.end(); };
-  plan.lists = reads(kSlotTables) || !host.table_cbvs.empty();
+  plan.lists = reads(kSlotTables) || !host.table_cbvs.empty() || host.direct_words();
   plan.memory = reads(kSlotMemory);
   plan.structures = std::ranges::any_of(host.root_srvs, is_rtas_slot);
   return plan;
@@ -506,6 +510,20 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
     for (const Stage& stage : selected) total += root_dwords(stage.translated().host, hooks.rt_is_positions_slot);
     return total;
   };
+  // Drop a stage's extra words together. Removing the last direct word
+  // may bring back its table SRV, so count the actual interface again.
+  for (Stage& stage : selected) {
+    if (cost() <= 64) break;
+    const auto& current = stage.translated();
+    if (!current.host.direct_words()) continue;
+    const auto emit = stage.quad ? translator.translate_quad_masked : translator.translate;
+    if (!emit) return nullptr;
+    auto host = shader::emit::with_table_cbv_limit(0, [&] { return emit(stage.shader->container()); });
+    if (!host || host->direct_words()) return refuse("cannot restore table loads", shaders);
+    auto limited = std::make_shared<Translated>(current);
+    limited->host = std::move(*host);
+    stage.limited = std::move(limited);
+  }
   while (cost() > 64) {
     auto& stage = *std::ranges::max_element(selected, {}, [](const Stage& s) {
       return s.translated().host.table_cbvs.size();
@@ -643,6 +661,35 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
     return {static_cast<const u8*>(c.pShaderBytecode), c.BytecodeLength};
   };
   out->name = shaders_text;
+  bool reused = false;
+  bool depth_bounds = false;
+  static const bool enabled = detail::env("LARP_SHARE_LIVE_PSO") == "1";
+  using LiveKey = std::tuple<usize, usize, bool, u32, u32, std::string>;
+  static detail::LivePipelines<LiveKey, ID3D12PipelineState> cache;
+  const auto acquire = [&](const std::string& entry, ID3D12PipelineState** target, auto&& create_one) -> Hresult {
+    if (!enabled || blobs::detail::warming().first || (hooks.pix_capturing && hooks.pix_capturing()))
+      return create_one();
+    // The disk identity covers the serialized root, sampler places,
+    // shaders, pipeline kind and graphics description. Also require the
+    // same device, root object, actual depth-bounds mode and exact bias bits.
+    const auto key = std::tuple{reinterpret_cast<usize>(device), reinterpret_cast<usize>(root),
+                                depth_bounds, g ? std::bit_cast<u32>(g->rasterizer.DepthBiasClamp) : 0u,
+                                g ? std::bit_cast<u32>(g->rasterizer.SlopeScaledDepthBias) : 0u, entry};
+    Hresult result = object::kOk;
+    bool called = false;
+    auto live = cache.acquire(key, [&]() -> ID3D12PipelineState* {
+      called = true;
+      result = create_one();
+      return result >= 0 ? *target : nullptr;
+    });
+    if (live) {
+      *target = live.get();
+      out->shared_pso = std::move(live);
+      reused = !called;
+      if (reused) blobs::note_shared(entry);
+    }
+    return result;
+  };
   if (compute != nullptr) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = root;
@@ -652,16 +699,18 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
     // Before the host compiles it: a crash in the driver's compiler leaves
     // this line without the "made" line after it.
     LARP_LOG(Trace, "gpu", "host pipeline: creating", log_arg("shaders", shaders_text));
-    const Hresult made = blobs::pipeline(
-        name, "compute",
-        // The description points at live data; the cached blob outlives the call.
-        [&](const std::vector<u8>* cached, ID3D12PipelineState** pso) -> Hresult {
-          D3D12_COMPUTE_PIPELINE_STATE_DESC with = desc;
-          with.CachedPSO = cached_pso(cached);
-          return device->CreateComputePipelineState(&with, __uuidof(ID3D12PipelineState),
-                                                    reinterpret_cast<void**>(pso));
-        },
-        &out->pso);
+    const Hresult made = acquire(name, &out->pso, [&] {
+      return blobs::pipeline(
+          name, "compute",
+          // The description points at live data; the cached blob outlives the call.
+          [&](const std::vector<u8>* cached, ID3D12PipelineState** pso) -> Hresult {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC with = desc;
+            with.CachedPSO = cached_pso(cached);
+            return device->CreateComputePipelineState(&with, __uuidof(ID3D12PipelineState),
+                                                      reinterpret_cast<void**>(pso));
+          },
+          &out->pso);
+    });
     if (made < 0 || out->pso == nullptr) {
       LARP_LOG(Warn, "gpu", "host pipeline: refused", log_arg("error", hresult_text(made)),
                log_arg("shaders", shaders_text));
@@ -669,12 +718,11 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
       return nullptr;
     }
     LARP_LOG(Trace, "gpu", "host pipeline: made", log_arg("shaders", shaders_text));
-    name_host(out->pso, shaders);
+    if (!reused) name_host(out->pso, shaders);
     out->compute = true;
     return out;
   }
   if (g == nullptr) return refuse("graphics state not kept (plain description)", shaders);
-  bool depth_bounds = false;
   if (g->depth_bounds) {
     if (hooks.host_depth_bounds != nullptr && hooks.host_depth_bounds()) {
       depth_bounds = true;
@@ -705,11 +753,13 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
           const auto& [ms, ps] = *pair;
           const auto key = blobs::name("mesh triangles", root_blob, *pair, state);
           ID3D12PipelineState* specialized = nullptr;
-          const auto hr = mesh_pipeline(device, root, {ms.data(), ms.size()}, {ps.data(), ps.size()},
-                                        *g, sample_mask, depth_bounds, key, &specialized);
+          const auto hr = acquire(key, &specialized, [&] {
+            return mesh_pipeline(device, root, {ms.data(), ms.size()}, {ps.data(), ps.size()},
+                                 *g, sample_mask, depth_bounds, key, &specialized);
+          });
           if (hr >= 0 && specialized != nullptr) {
             out->pso = specialized;
-            name_host(out->pso, shaders);
+            if (!reused) name_host(out->pso, shaders);
             out->mesh = true;
             LARP_LOG(Trace, "gpu", "linked mesh pipeline made", log_arg("shaders", shaders_text));
             return out;
@@ -724,8 +774,9 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
     const std::array<std::span<const u8>, 2> codes = {code_bytes(0), code_bytes(1)};
     const std::string name = blobs::name("mesh triangles", root_blob, codes, state);
     LARP_LOG(Trace, "gpu", "host pipeline: creating", log_arg("shaders", shaders_text));
-    const Hresult made =
-        mesh_pipeline(device, root, code(0), code(1), *g, sample_mask, depth_bounds, name, &out->pso);
+    const Hresult made = acquire(name, &out->pso, [&] {
+      return mesh_pipeline(device, root, code(0), code(1), *g, sample_mask, depth_bounds, name, &out->pso);
+    });
     if (made < 0 || out->pso == nullptr) {
       // Its blob is on disk: not made now (blobs::unless_on_disk).
       if (blobs::passed_over()) return nullptr;
@@ -735,7 +786,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
       return nullptr;
     }
     LARP_LOG(Trace, "gpu", "host mesh pipeline: made", log_arg("shaders", shaders_text));
-    name_host(out->pso, shaders);
+    if (!reused) name_host(out->pso, shaders);
     out->mesh = true;
     return out;
   }
@@ -804,7 +855,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
       rect_gs.has_value(),
       [&](bool with_gs) -> Hresult {
         if (!with_gs) desc.GS = {};
-        const Hresult hr = create(name_of(with_gs && rect_gs ? &*rect_gs : nullptr));
+        const auto entry = name_of(with_gs && rect_gs ? &*rect_gs : nullptr);
+        const Hresult hr = acquire(entry, &out->pso, [&] { return create(entry); });
         return hr >= 0 && out->pso == nullptr ? object::kPointer : hr;
       },
       [] { return blobs::passed_over(); },
@@ -826,7 +878,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
       return nullptr;
   }
   LARP_LOG(Trace, "gpu", "host pipeline: made", log_arg("shaders", shaders_text));
-  name_host(out->pso, shaders);
+  if (!reused) name_host(out->pso, shaders);
   LARP_LOG(Trace, "gpu", "host pipeline: graphics state", log_arg("shaders", shaders_text),
            log_arg("depth_bounds", depth_bounds), log_arg("dsv", static_cast<i32>(g->depth_format)),
            log_arg("targets", g->targets.NumRenderTargets), log_arg("cull", static_cast<i32>(g->rasterizer.CullMode)));
@@ -855,7 +907,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
 }
 
 HostPipeline::~HostPipeline() {
-  if (pso != nullptr) pso->Release();
+  if (shared_pso) shared_pso.reset();
+  else if (pso != nullptr) pso->Release();
   if (root != nullptr) root->Release();
 }
 

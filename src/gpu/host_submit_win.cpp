@@ -62,7 +62,8 @@ SubmitCalls real_submit_calls() noexcept {
   r.late = &late;
   r.order = &order;
   r.sends_signal = &sends_signal;
-  r.has_flights = &has_flights;
+  r.has_flights = &has_unwaited_flights;
+  r.one_queue = &queues::one;
   r.send_groups = &send_groups;
   r.send_lists = &send_lists;
   r.object_send = &object_send;

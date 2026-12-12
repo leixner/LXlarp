@@ -315,6 +315,8 @@ void set_windows_identity(std::optional<WindowsIdentity> identity);
 // thread, made, loaded or passed over, taken (so none until it is asked for
 // another): what `manifest` keeps against a title pipeline's key.
 [[nodiscard]] std::optional<std::string> take_last_name();
+void note_shared(std::string_view entry);
+[[nodiscard]] u64 shared_count() noexcept;
 // The folder this run's blobs are kept in: none with the blobs off
 // (LARP_PIPELINE_BLOBS=0), without a cache folder, or with blobs kept in
 // process.
@@ -771,6 +773,8 @@ class Pending {
   // before the render phases): made and kept, since the world draws it
   // within seconds.
   std::atomic<bool> world{false};
+  // Selected from adjacent entries in the disk list, never recorded as a draw.
+  std::atomic<bool> predicted{false};
   // A budgeted wait already dropped a draw or dispatch with this pipeline:
   // never budget-dropped again (`ready` waits in full).
   std::atomic<bool> dropped_once{false};

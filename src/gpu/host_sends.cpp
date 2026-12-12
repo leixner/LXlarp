@@ -1,3 +1,4 @@
+#include "larp/gpu/scatter.h"
 // host.rs's sends ahead of a submission (gpu-host-15b1; host.rs 8041-8528, 8901-8923). See host_sends.h.
 #include "larp/gpu/host_sends.h"
 
@@ -15,7 +16,11 @@
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/host_retire.h"
 #include "larp/gpu/queues.h"
+#include "larp/gpu/async_route.h"
 #include "larp/gpu/submitzones.h"
+#ifdef _WIN32
+#include "larp/gpu/scatter_win.h"
+#endif
 
 namespace larp::gpu::host {
 
@@ -169,7 +174,15 @@ void small_and_heap_send(Host& host, u64 number) {
         copies.push_back(CopyRef{CopyClass::Heap, heap->second.get(), q.buffer.get(), q.offset, q.at, q.len});
       }
     }
-    copy_send_refs(host, number, copies);
+    // Keep the fed heap in its own submission for implicit buffer state decay.
+    // Other classes use the original copies and cannot target the fed heap.
+    if (scatter::enabled() && heap && heap->first.size() >= 64 && total > heap->first.size()) {
+      const auto span = std::span<const CopyRef>(copies);
+      copy_send_refs(host, number, span.first(total - heap->first.size()));
+      copy_send_refs(host, number, span.last(heap->first.size()));
+    } else {
+      copy_send_refs(host, number, copies);
+    }
     // All copy-queue lists of the batch are out. Let the fence progress
     // during retirement and readback_up. The consumer waits stay in place.
     if (c().opt_early_copy_signal()) signal_copies(host);
@@ -271,6 +284,7 @@ std::optional<Small> copy_list(Host& host) {
   const u64 done = finished();
   std::vector<std::unique_ptr<list::HeldLease>> dropped_leases;
   ListRef kept;
+  std::shared_ptr<ScatterScratch> scratch;
   {
     ListPools& p = list_pools();
     std::lock_guard lock(p.copy_mu);
@@ -284,6 +298,7 @@ std::optional<Small> copy_list(Host& host) {
       CopyList taken = std::move(p.copy_lists[i]);
       if (i + 1 != p.copy_lists.size()) p.copy_lists[i] = std::move(p.copy_lists.back());
       p.copy_lists.pop_back();
+      scratch = std::move(taken.scatter);
       kept = std::move(taken.list);
       break;
     }
@@ -300,6 +315,7 @@ std::optional<Small> copy_list(Host& host) {
     return std::nullopt;
   }
   Small out;
+  out.scatter = std::move(scratch);
   out.list = std::move(kept);
   out.lease = std::move(*lease);
   return out;
@@ -312,6 +328,19 @@ void copy_send(Host& host, u64 number, std::span<const CopyUp> copies) {
 
 void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
   if (copies.empty()) return;
+  if (scatter::enabled() && copies.size() > 64 && copies.size() <= 65535 &&
+      copies.front().class_ == CopyClass::Heap) {
+    std::vector<CopyRef> gpu, native;
+    if (scatter::split(copies, gpu, native) && std::ranges::all_of(copies, [&](const CopyRef& x) {
+          return x.class_ == CopyClass::Heap && x.to == copies.front().to && x.from != x.to;
+        })) {
+      // Each sublist ends at ExecuteCommandLists, where buffer promotion decays.
+      // gpu now fits and native has at most eight entries, so neither can split again.
+      copy_send_refs(host, number, gpu);
+      copy_send_refs(host, number, native);
+      return;
+    }
+  }
   const bool opt = c().opt_copy_batch();
   auto info = [copies](usize i) {
     const CopyRef& x = copies[i];
@@ -345,13 +374,33 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
     p.copies_unsignalled.store(true, RX);
   };
   std::optional<Small> first_list;
+#ifdef _WIN32
+  if (scatter::enabled() && copies.size() >= 64 && copies.front().class_ == CopyClass::Heap) {
+    first_list = copy_list(host);
+    Local local{};
+    if (first_list && scatter_heap(host.device, *first_list, copies, runs, local[0], local[1])) {
+      auto sent = submitzones::host([&] { return close_and_execute(host.copy_queue, first_list->list.get()); });
+      if (!sent) {
+        c().fail(std::format("scatter submission failed ({})", error_text(sent.error())));
+        return;
+      }
+      list_pools().scatter_records.fetch_add(local[0], RX);
+      list_pools().scatter_lists.fetch_add(1, RX);
+      keep_copy(number, std::move(*first_list));
+      counted(local);
+      return;
+    }
+  }
+#endif
   if (opt && count > 1) {
-    std::optional<Small> got = copy_list(host);
+    std::optional<Small> got = first_list ? std::move(first_list) : copy_list(host);
+    first_list.reset();
     if (!got) {
       c().fail("no list for the copy queue");
       return;
     }
     std::unique_ptr<list::HeldLease> lease = std::move(got->lease);
+    auto scratch = std::move(got->scatter);
     ListRef list = std::move(got->list);
     got.reset();
     if (auto list7 = l().cast7(list.get())) {
@@ -371,6 +420,7 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
         return;
       }
       Small kept;
+      kept.scatter = std::move(scratch);
       kept.list = std::move(list);
       kept.lease = std::move(lease);
       keep_copy(number, std::move(kept));
@@ -379,6 +429,7 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
     }
     // The open list goes to the first run.
     first_list.emplace();
+    first_list->scatter = std::move(scratch);
     first_list->list = std::move(list);
     first_list->lease = std::move(lease);
   }
@@ -395,6 +446,7 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
       return;
     }
     std::unique_ptr<list::HeldLease> lease = std::move(got->lease);
+    auto scratch = std::move(got->scatter);
     ListRef list = std::move(got->list);
     got.reset();
     Local local{};
@@ -407,6 +459,7 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
       return;
     }
     Small kept;
+    kept.scatter = std::move(scratch);
     kept.list = std::move(list);
     kept.lease = std::move(lease);
     keep_copy(number, std::move(kept));
@@ -437,7 +490,7 @@ void behind_copies(Host& host, usize queue) {
   p.copy_waits[0].fetch_add(1, RX);
   if (c().completed(host.copy_fence) >= value) return;
   // Our queue and the copy queue's fence, at a value whose signal is on the copy queue.
-  if (auto waits = c().wait(host.queues[queue], host.copy_fence, value); !waits) {
+  if (auto waits = c().wait(submission_queue(host, queue), host.copy_fence, value); !waits) {
     c().fail(std::format("a host queue could not be told to wait for the copy queue ({})", error_text(waits.error())));
     return;
   }
@@ -531,7 +584,7 @@ void card_sent(Host& host, usize queue) {
     const u64 value = card_clock_sent(clock->state, queue, c().now());
     wake_waits = queue == queues::kGraphics && !clock->state.waits[queue].empty();
     // Our queue and the clock's fence.
-    (void)c().signal(host.queues[queue], clock->fences[queue], value);
+    (void)c().signal(submission_queue(host, queue), clock->fences[queue], value);
   }
   clock->sent[queue].notify_one();
   if (wake_waits) clock->waits[queue].notify_one();

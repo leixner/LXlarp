@@ -7,7 +7,9 @@
 #include "larp/gpu/shadow_lookup.h"
 
 #include "larp/gpu/host_submit.h"
+#include "larp/gpu/async_route.h"
 
+#include <cstdlib>
 #include <format>
 #include <string>
 #include <vector>
@@ -77,6 +79,7 @@ void stand_tables() {
   k.order = [](ho::Host&, usize, u64, usize) { return false; };
   k.sends_signal = [](ho::Host&, std::array<u64, 2>&, bool) {};
   k.has_flights = [](ho::Host&, usize, u64) { return false; };
+  k.one_queue = [] { return false; };
   k.send_groups = [](ho::Host&, std::array<u64, 2>&, usize, std::span<ID3D12CommandList* const> lists,
                      std::span<const usize> ends) -> std::expected<std::pair<std::vector<u64>, u64>, ho::WinError> {
     note(std::format("groups {} of {}", ends.size(), lists.size()));
@@ -204,6 +207,37 @@ TEST(gpu_host_submit_sent_ahead) {
   g_host = nullptr;
 }
 
+TEST(gpu_host_submit_single_queue_preserves_fences) {
+  const Saved saved;
+  stand_tables();
+  ho::Host host;
+  g_host = &host;
+  auto k = ho::submit_calls();
+  if (std::getenv("LARP_TEST_SHARED_ROUTE")) {
+    k.one_queue = ho::real_submit_calls().one_queue;
+    REQUIRE(k.one_queue && k.one_queue());
+  } else {
+    k.one_queue = [] { return true; };
+  }
+  k.order = [](ho::Host&, usize, u64, usize) { note("order"); return false; };
+  k.has_flights = [](ho::Host&, usize, u64) { note("flights"); return false; };
+  k.behind_copies = [](ho::Host&, usize) { note("copies"); };
+  ho::set_submit_calls(k);
+  const auto runs = lists(3);
+  for (int mode : {0, 1, 2}) {
+    g_log.clear();
+    host.submitted.value[1] = mode == 1 ? 7 : 0;
+    auto got = ho::submit(host, runs, true, false, 0, {0, mode == 2 ? 7u : 0u});
+    REQUIRE(got.has_value());
+    const auto& s = got->second;
+    CHECK(s.touch.has_value() == (mode != 0));
+    CHECK(s.queue == 0 && s.fence == 30);
+    CHECK(s.writes.size() == 3 && s.writes[0].fence == 20 && s.writes[1].fence == 30 && s.writes[2].fence == 30);
+    CHECK(g_log == (mode == 0 ? "copies\ngroups 1 of 2\n" : "order\nflights\ncopies\ngroups 1 of 2\n"));
+  }
+  g_host = nullptr;
+}
+
 TEST(gpu_host_submit_waited_for) {
   const Saved saved;
   stand_tables();
@@ -257,4 +291,37 @@ TEST(submit_profile_repeated_steps_and_waits) {
   CHECK(s.ns[static_cast<usize>(Place::Steps)] == 35);
   CHECK(s.ns[static_cast<usize>(Place::Preludes)] == 15);
   CHECK(s.ns[static_cast<usize>(Place::Sync)] == 0);
+}
+
+TEST(gpu_host_submit_compute_groups) {
+  // Exhaust all placements of inserted DIRECT lists and all cuts for six
+  // lists. Test both explicit nulls and omitted trailing mirrors.
+  constexpr usize n = 6;
+  for (usize mask = 0; mask < (1u << n); ++mask) {
+    for (usize cuts = 0; cuts < (1u << (n - 1)); ++cuts) {
+      std::vector<ID3D12CommandList*> originals, mirrors;
+      std::vector<usize> ends{0};
+      for (usize i = 0; i < n; ++i) {
+        originals.push_back(reinterpret_cast<ID3D12CommandList*>(1 + i));
+        mirrors.push_back((mask >> i) & 1 ? reinterpret_cast<ID3D12CommandList*>(11 + i) : nullptr);
+        if ((cuts >> i) & 1) {
+          ends.push_back(i + 1);
+          ends.push_back(i + 1);
+        }
+      }
+      auto full = originals;
+      gp::async_lane::select_groups(full, mirrors, ends);
+      while (!mirrors.empty() && !mirrors.back()) mirrors.pop_back();
+      auto trimmed = originals;
+      gp::async_lane::select_groups(trimmed, mirrors, ends);
+      CHECK(full == trimmed);
+      for (usize i = 0; i < n; ++i) {
+        usize lo = i, hi = i;
+        while (lo && !((cuts >> (lo - 1)) & 1)) --lo;
+        while (hi + 1 < n && !((cuts >> hi) & 1)) ++hi;
+        const usize group = ((usize{2} << hi) - (usize{1} << lo));
+        CHECK(id(full[i]) == ((mask & group) == group ? 11 : 1) + i);
+      }
+    }
+  }
 }

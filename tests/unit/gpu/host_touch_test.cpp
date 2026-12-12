@@ -147,3 +147,67 @@ TEST(gpu_host_touch_of_reads_the_lists_rt_notes) {
   CK(t.rt_read && !t.rt_write && u.rt_write && !u.rt_read && both.rt_read && both.rt_write);
   CK(ho::meet(t, u).order && !ho::meet(t, t).order);
 }
+
+TEST(gpu_host_touch_newest_hazard_and_bracket_counts) {
+  const Saved saved;
+  const auto diagnostics = ho::touch_calls();
+  u32 seed = 29;
+  const auto next = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return seed >> 8;
+  };
+  const auto make = [&] {
+    ho::Touch t;
+    t.from = next() % 12;
+    const usize n = next() % 13;
+    for (usize i = 0; i < n; ++i) {
+      const usize k = next() % 8;
+      switch (next() % 9) {
+        case 0: t.reads[k] = {{4, 8}}; break;
+        case 1: t.writes[k] = {{next() % 10, 12}}; break;
+        case 2: t.steps[k] = {{2, 5}}; break;
+        case 3: t.held.insert(k); break;
+        case 4: t.card.insert(k); break;
+        case 5: t.fills.insert(k); break;
+        default: t.textures[k] = {next() % 2 != 0, next() % 2 != 0}; break;
+      }
+    }
+    return t;
+  };
+  for (usize n = 0; n < 512; ++n) {
+    const ho::Touch t = make();
+    std::array<ho::Touch, 8> old;
+    std::vector<ho::FlightAt> flights;
+    const usize count = next() % 9;
+    const u64 waited = next() % 10, floor = next() % 12;
+    u64 shared = 0, latest = 0;
+    std::array<u32, 2> found{};
+    int expected = 0;
+    for (usize i = 0; i < count; ++i) {
+      old[i] = make();
+      const bool unknown = next() % 11 == 0;
+      flights.push_back({i + 1, unknown ? nullptr : &old[i]});
+      if (unknown) {
+        shared = i + 1;
+        continue;
+      }
+      const auto m = ho::meet(t, old[i]);
+      expected += m.textures + m.ranges + m.held;
+      if (m.order) shared = i + 1;
+      if (i + 1 <= waited) continue;
+      const u32 b = ho::bracketed(t, old[i], floor);
+      found[1] += b;
+      if (i + 1 == count) found[0] = ho::untold(t, old[i]);
+      if (b || found[0]) latest = i + 1;
+    }
+    for (bool trace : {false, true}) {
+      g_unordered = 0;
+      ho::set_touch_calls(trace ? diagnostics : ho::real_touch_calls());
+      const auto [fence, extra] = ho::across(1, t, flights, waited, floor);
+      CK(fence == shared);
+      CK(extra.has_value() == (latest != 0));
+      if (extra) CK(extra->latest == latest && extra->found == found);
+      CK(g_unordered == (trace ? expected : 0));
+    }
+  }
+}

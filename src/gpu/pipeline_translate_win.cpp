@@ -186,14 +186,16 @@ const Translated* Shader::translated() const {
     if (done) {
       // Replacements target the original binding layout, including the
       // table SRV and host-word indices. Give them that exact interface.
-      if (!done->host.table_cbvs.empty() && hooks.replace_present && hooks.replace_present(hash, stage)) {
+      if ((!done->host.table_cbvs.empty() || done->host.direct_words()) && hooks.replace_present &&
+          hooks.replace_present(hash, stage)) {
         const auto raw = shader_cache::translator_hooks().translate;
         if (raw) {
           auto base = shader::emit::with_table_cbv_limit(0, [&] { return raw(container_); });
-          if (base) done->host = std::move(*base);
+          if (base && !base->direct_words()) done->host = std::move(*base);
         }
       }
-      const bool applied = hooks.replace_apply != nullptr && hooks.replace_apply(hash, stage, &done->host);
+      const bool applied = hooks.replace_apply != nullptr && !done->host.direct_words() &&
+                           hooks.replace_apply(hash, stage, &done->host);
       done->replaced = applied;
       if (without && !applied)
         done = std::unexpected(std::string("it does not translate, and its replacement was refused"));

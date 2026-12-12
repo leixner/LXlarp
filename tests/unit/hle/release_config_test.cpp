@@ -112,17 +112,17 @@ void clear_settings_env() {
 // ---- the settings table
 
 TEST(release_settings_table_has_the_released_options) {
-  // The AMD flavor has the AMD line's Anti-Lag 2 option too (core/flavor.h), after Reflex.
-  CHECK(gs::SETTINGS.size() == (larp::flavor::kAmd ? 104u : 103u));
+  // The legacy AMD flavor has the AMD line's Anti-Lag 2 option too (core/flavor.h), after Reflex.
+  CHECK(gs::SETTINGS.size() == (larp::flavor::kAmdSettings ? 104u : 103u));
   {
     const auto antilag = std::ranges::find_if(gs::SETTINGS, [](const gs::Setting& s) { return s.key == "antilag2"; });
-    CHECK((antilag != gs::SETTINGS.end()) == larp::flavor::kAmd);
+    CHECK((antilag != gs::SETTINGS.end()) == larp::flavor::kAmdSettings);
     if (antilag != gs::SETTINGS.end()) {
       CHECK(antilag->env == std::string_view("LARP_ANTILAG2") && antilag->choices.size() == 2);
       CHECK((antilag - 1)->key == "reflex" && antilag->target.layer_default() == std::string_view("off"));
     }
     const auto rate = std::ranges::find_if(gs::SETTINGS, [](const gs::Setting& s) { return s.key == "frame_rate"; });
-    CHECK(rate != gs::SETTINGS.end() && rate->choices.size() == (larp::flavor::kAmd ? 5u : 3u));
+    CHECK(rate != gs::SETTINGS.end() && rate->choices.size() == (larp::flavor::kAmdSettings ? 5u : 3u));
   }
   CHECK(gs::SETTINGS[0].key == "language");
   CHECK(gs::SETTINGS[1].key == "resolution");

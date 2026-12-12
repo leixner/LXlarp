@@ -83,11 +83,15 @@ void queue_pix_set_marker(Host& host, u32 kind, std::string_view name);
     std::span<const usize> ends);
 // Host::has_flights: whether host queue `of` has work signalled above `floor` the card has not finished.
 [[nodiscard]] bool has_flights(Host& host, usize of, u64 floor);
+// Production submission checks omit work the receiving queue already waits for.
+[[nodiscard]] bool has_unwaited_flights(Host& host, usize of, u64 floor);
+// Sends always wait on the newest outstanding compute flight. Zero if none.
+[[nodiscard]] u64 send_fence(Host& host);
 // Host::flights: the flights in the line of host queue `of` above `floor` (and above what the card finished), oldest
 // first, given to `f` with the value of `of`'s fence the other queue last waited for. False (`f` not called): none.
 bool flights(Host& host, usize of, u64 floor, const std::function<void(std::span<const FlightAt>, u64)>& f);
 // Host::graphics_send: a send to the graphics queue of kind `kind` (queues::kSend*); it goes behind the compute
-// queue's newest flight not waited for if any such flight may touch what `touches` names (or is not known).
+// queue's newest pending flight. The optional predicate only classifies why it waits.
 void graphics_send(Host& host, usize kind, const std::function<bool(const Touch&)>& touches);
 // Host::sends_signal: with late, after sends made since the last: a signal on the graphics queue (Host::sends_at).
 void sends_signal(Host& host, std::array<u64, 2>& submitted, bool late);

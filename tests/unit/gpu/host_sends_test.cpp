@@ -1,3 +1,4 @@
+#include "larp/gpu/scatter.h"
 // host.rs's sends ahead of a submission (host_sends.cpp, gpu-host-15b1) on stand-in calls: copies whose bytes meet
 // going to the copy queue as two runs, a list each, or as one list with a COPY_DEST barrier between the runs where
 // batched; the copy queue's fence signalled once behind them and a host queue told to wait for it once; no list for
@@ -364,4 +365,39 @@ TEST(gpu_host_sends_real_and_hooks) {
   ho::fill_sends_hooks();
   CK(ho::relay_calls().card_sent != saved.card_sent && ho::relay_calls().behind_copies != saved.behind_copies);
   ho::set_relay_calls(saved);
+}
+
+TEST(gpu_heap_scatter_byte_ranges) {
+  using larp::gpu::scatter::fits;
+  CK(fits(4, 8, 12));
+  CK(fits(0xfffffffcULL, 0xfffffffcULL, 4));
+  CK(!fits(0xfffffffcULL, 0, 8));
+  CK(!fits(0, 0xfffffffcULL, 8));
+  CK(!fits(~0ULL, 0, 4));
+  CK(!fits(0, 0, 0));
+  CK(!fits(0, 0, 3));
+  CK(!fits(2, 0, 4));
+  CK(!fits(0, 1, 4));
+  CK(!fits(0, 0, (1u << 20) + 4));
+}
+
+TEST(gpu_heap_scatter_split_keeps_overlapping_chains) {
+  std::vector<ho::CopyRef> copies(70);
+  for (usize i = 0; i < copies.size(); ++i) {
+    copies[i].at = i * 16;
+    copies[i].len = 16;
+  }
+  std::vector<ho::CopyRef> gpu, native;
+  const auto split = [&] { return larp::gpu::scatter::split<ho::CopyRef>(copies, gpu, native); };
+  CK(!split());
+  copies[1].len = 20;
+  copies[2].len = 20;
+  copies[3].len = 15;
+  CK(split());
+  CK(native.size() == 3 && native[0].at == 16 && native[1].at == 32 && native[2].at == 48);
+  CK(gpu.size() == 67 && gpu[0].at == 0 && gpu[1].at == 64);
+  gpu.clear();
+  native.clear();
+  for (usize i = 0; i < 10; ++i) copies[i].len = 17;
+  CK(!split() && gpu.empty() && native.empty());
 }

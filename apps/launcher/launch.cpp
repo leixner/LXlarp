@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <format>
+#include <thread>
 
 namespace larp::launcher {
 
@@ -33,7 +34,8 @@ std::optional<Input> input_of(std::string_view text) noexcept {
 Flavor flavor_of(std::string_view build_txt, const Ini& options) {
   if (!build_txt.empty()) {
     const std::vector<std::string_view> lines = lines_of(without_bom(build_txt));
-    if (!lines.empty() && lines.front().find("Windows AMD") != std::string_view::npos) return Flavor::Amd;
+    if (!lines.empty() && lines.front().find("Windows AMD") != std::string_view::npos)
+      return build_txt.find("Graphics: C++ GPU layer") != std::string_view::npos ? Flavor::NativeAmd : Flavor::Amd;
     return Flavor::Nvidia;
   }
   return options.get("fsr_fg_version") ? Flavor::Amd : Flavor::Nvidia;
@@ -43,14 +45,14 @@ std::vector<OptionKey> option_keys(Flavor flavor) {
   const bool amd = flavor == Flavor::Amd;
   std::vector<OptionKey> keys;
   keys.push_back({"graphics_mode", "default", {"default", "low", "lowest"}, "graphics_mode is default, low or lowest"});
-  keys.push_back({"preload_threads", amd ? "auto" : "high", {"high", "auto"}, "preload_threads is high or auto"});
+  keys.push_back({"preload_threads", flavor == Flavor::Nvidia ? "high" : "auto", {"high", "auto"}, "preload_threads is high or auto"});
   if (amd)
     keys.push_back({"frame_rate", "60", {"30", "40", "60", "120", "240"}, "frame_rate is 30, 40, 60, 120 or 240"});
   else
     keys.push_back({"frame_rate", "60", {"30", "40", "60"}, "frame_rate is 30, 40 or 60"});
   // A graphics pipeline not made at its first draw in play: made by a worker while its draw is left out for a
   // frame or two (LARP_ASYNC_PIPELINES=1, upstream larp #2673, patches/rust/upstream-open/0208), or waited for
-  // with the frame held. The NVIDIA flavor only: the AMD one does not carry the change.
+  // with the frame held. Both native builds support this. The legacy AMD backend does not.
   if (!amd) keys.push_back({"pipeline_misses", "worker", {"worker", "wait"}, "pipeline_misses is worker or wait"});
   keys.push_back({"stream_budget", "default", {}, "stream_budget is default or a number of MB (as 2000)"});
   if (amd) {
@@ -207,13 +209,15 @@ LaunchPlan plan_launch(const LaunchRequest& request) {
   env[L"LARP_DATA_DIR"] = (request.root / L"data").native();
   env[L"LARP_FRAME_RATE"] = wide(value("frame_rate"));
   if (value("preload_threads") == "high") env[L"LARP_PRELOAD_THREADS"] = L"high";
+  else if (request.flavor == Flavor::NativeAmd)
+    env[L"LARP_PRELOAD_THREADS"] = std::to_wstring(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u));
   // With a mode on, the values options.ini ships with count as not chosen.
   if (value("graphics_mode") != "default") {
     env[L"LARP_GRAPHICS_MODE"] = wide(value("graphics_mode"));
     if (value("frame_rate") == "60") env.erase(L"LARP_FRAME_RATE");
     if (request.flavor == Flavor::Nvidia && value("preload_threads") == "high") env.erase(L"LARP_PRELOAD_THREADS");
   }
-  if (request.flavor == Flavor::Nvidia && value("pipeline_misses") == "worker") env[L"LARP_ASYNC_PIPELINES"] = L"1";
+  if (request.flavor != Flavor::Amd && value("pipeline_misses") == "worker") env[L"LARP_ASYNC_PIPELINES"] = L"1";
   env[L"LARP_DLSS_PATH"] = (bin / L"dlss").native();
   env[L"LARP_FSR_PATH"] = (bin / L"fsr").native();
   if (request.flavor == Flavor::Amd) {

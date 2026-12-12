@@ -9,11 +9,14 @@
 #include <format>
 #include <mutex>
 
+#include "larp/core/log.h"
+
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_flights.h"
 #include "larp/gpu/host_relay.h"
 #include "larp/gpu/pieces.h"
 #include "larp/gpu/queues.h"
+#include "larp/gpu/async_route.h"
 
 namespace larp::gpu::host {
 
@@ -88,6 +91,13 @@ std::vector<char16_t> utf16_nul(std::string_view name) {
 
 const OrderCalls& order_calls() noexcept { return table(); }
 
+void* submission_queue(Host& host, std::size_t queue) noexcept {
+#ifdef _WIN32
+  if (queue == queues::kCompute && host.async) return async_lane::active(*host.async);
+#endif
+  return host.queues[queue];
+}
+
 void set_order_calls(const OrderCalls& calls) noexcept { table() = filled(calls); }
 
 bool order(Host& host, usize queue, u64 value, usize why) {
@@ -96,7 +106,7 @@ bool order(Host& host, usize queue, u64 value, usize why) {
   const std::lock_guard waited_lock(host.waited.lock);
   std::array<u64, 2>& waited = host.waited.value;
   if (value <= waited[queue] || c.completed(host.fences[other]) >= value) return false;
-  if (auto r = c.wait(host.queues[queue], host.fences[other], value); !r) {
+  if (auto r = c.wait(submission_queue(host, queue), host.fences[other], value); !r) {
     c.fail(std::format("a host queue could not be told to wait for the other ({})", error_text(r.error())));
     return false;
   }
@@ -134,17 +144,35 @@ void queue_pix_set_marker(Host& host, u32 kind, std::string_view name) {
 std::expected<u64, WinError> signal(Host& host, std::array<u64, 2>& submitted, usize queue) {
   submitted[queue] += 1;
   const u64 value = submitted[queue];
-  if (auto r = table().signal(host.queues[queue], host.fences[queue], value); !r) return std::unexpected(r.error());
+  if (auto r = table().signal(submission_queue(host, queue), host.fences[queue], value); !r) return std::unexpected(r.error());
   host.signalled[queue].store(value, std::memory_order_release);
   return value;
 }
 
+static std::expected<void, WinError> execute_batch(Host& host, usize queue,
+                                                   std::span<ID3D12CommandList* const> batch) {
+  const OrderCalls& c = table();
+  c.sending(queue);
+#ifdef _WIN32
+  if (host.async && queue == queues::kCompute) {
+    const auto hr = async_lane::execute(*host.async, batch);
+    if (hr < 0) return std::unexpected(error_from_hresult(static_cast<i32>(hr)));
+    const auto stats = async_lane::counts(*host.async);
+    const auto total = stats.native + stats.fallback;
+    if (total && ((total & (total - 1)) == 0 || total % 4096 == 0))
+      log_text(Level::Info, "larp_gpu::async_lane",
+               std::format("compute batches native={} direct_fallback={}", stats.native, stats.fallback));
+    return {};
+  }
+#endif
+  c.execute(host.queues[queue], batch);
+  return {};
+}
+
 std::expected<u64, WinError> send_lists(Host& host, std::array<u64, 2>& submitted, usize queue,
                                         std::span<ID3D12CommandList* const> lists) {
-  const OrderCalls& c = table();
   if (!lists.empty()) {
-    c.sending(queue);
-    c.execute(host.queues[queue], lists);
+    if (auto r = execute_batch(host, queue, lists); !r) return std::unexpected(r.error());
   }
   queues::sent(queue, false);
   return signal(host, submitted, queue);
@@ -154,13 +182,12 @@ std::expected<std::pair<std::vector<u64>, u64>, WinError> send_groups(Host& host
                                                                       usize queue,
                                                                       std::span<ID3D12CommandList* const> lists,
                                                                       std::span<const usize> ends) {
-  const OrderCalls& c = table();
   std::vector<u64> marks;
   marks.reserve(ends.size());
   usize start = 0;
   for (const usize end : ends) {
-    c.sending(queue);
-    c.execute(host.queues[queue], lists.subspan(start, end - start));
+    if (auto r = execute_batch(host, queue, lists.subspan(start, end - start)); !r)
+      return std::unexpected(r.error());
     const auto mark = signal(host, submitted, queue);
     if (!mark) return std::unexpected(mark.error());
     marks.push_back(*mark);
@@ -177,6 +204,38 @@ bool has_flights(Host& host, usize of, u64 floor) {
   if (latest <= floor) return false;
   const u64 done = table().completed(host.fences[of]);
   return latest > std::max(floor, done);
+}
+
+bool has_unwaited_flights(Host& host, usize of, u64 floor) {
+  const u64 latest = host.signalled[of].load(std::memory_order_acquire);
+  if (latest <= floor) return false;
+  {
+    const std::lock_guard lock(host.waited.lock);
+    if (latest <= host.waited.value[queues::other(of)]) return false;
+  }
+  return latest > table().completed(host.fences[of]);
+}
+
+u64 send_fence(Host& host) {
+  const u64 latest = host.signalled[queues::kCompute].load(std::memory_order_acquire);
+  if (latest == 0) return 0;
+  u64 floor;
+  {
+    const std::lock_guard lock(host.waited.lock);
+    floor = host.waited.value[queues::kGraphics];
+  }
+  if (latest <= floor) return 0;
+  floor = std::max(floor, table().completed(host.fences[queues::kCompute]));
+  if (latest <= floor) return 0;
+  // The latest signal can also be for work outside the flight line. Take
+  // exactly the same fence as the full scan without building any Touch.
+  const std::lock_guard lock(line_mutex());
+  const auto& line = line_locked().line;
+  for (auto it = line.rbegin(); it != line.rend(); ++it) {
+    const Flight* f = std::get_if<Flight>(&*it);
+    if (f && f->queue == queues::kCompute && f->fence > floor) return f->fence;
+  }
+  return 0;
 }
 
 bool flights(Host& host, usize of, u64 floor, const std::function<void(std::span<const FlightAt>, u64)>& f) {
@@ -204,6 +263,10 @@ bool flights(Host& host, usize of, u64 floor, const std::function<void(std::span
 
 void graphics_send(Host& host, usize kind, const std::function<bool(const Touch&)>& touches) {
   host.sends_made.store(true, std::memory_order_relaxed);
+  if (!touches) {
+    if (const u64 fence = send_fence(host)) (void)order(host, queues::kGraphics, fence, queues::kWhySend);
+    return;
+  }
   std::optional<std::pair<u64, bool>> decided;
   (void)flights(host, queues::kCompute, 0, [&](std::span<const FlightAt> at, u64 waited) {
     std::vector<const FlightAt*> live;

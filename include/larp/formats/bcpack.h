@@ -66,7 +66,9 @@ void destroy(Tables*) noexcept;
 
 namespace detail {
 // For the tests: 0 decodes the lanes one at a time even where the processor has AVX2, -1 (the default)
-// lets the processor decide. Both make the same bytes and fail on the same streams.
+// lets the processor decide. Mode 1 also selects packed BC1 and BC7 mode 4 reconstruction on
+// little-endian hosts. Mode 0 always takes the original scalar reconstruction.
+// Outside tests LARP_BCPACK_PACKED=1 opts into the packed path.
 void lanes_for_tests(int which) noexcept;
 }  // namespace detail
 

@@ -69,6 +69,7 @@ OrderCalls real_order_calls() noexcept {
 
 void fill_order_hooks() noexcept {
   RelayCalls relay = relay_calls();
+  relay.send_fence = &send_fence;
   relay.order = [](Host& host, usize queue, u64 value, usize why) { return order(host, queue, value, why); };
   relay.flights = [](Host& host, usize of, u64 floor,
                      const std::function<void(std::span<const FlightAt>, u64)>& fn) {

@@ -270,12 +270,15 @@ std::string dump_picks() {
     s += "] E[";
     for (const auto& [en, sl] : p.by_entry) s += std::format("{}.{},", en, sl);
     s += "] B[";
-    std::vector<std::pair<std::pair<u64, u64>, const std::set<u32>*>> watches;
-    for (const auto& [wk, at] : p.by_watch) watches.emplace_back(wk, &at);
-    std::ranges::sort(watches, {}, &std::pair<std::pair<u64, u64>, const std::set<u32>*>::first);
+    std::map<std::pair<u64, u64>, std::vector<u32>> watches;
+    for (const auto& [wk, pos] : p.by_watch) {
+      auto& members = watches[wk];
+      p.pages.at(wk.first / dr::Picks::kPage).watches.at(pos).append(members);
+      std::ranges::sort(members);
+    }
     for (const auto& [wk, at] : watches) {
       s += std::format("{:x}-{:x}:", wk.first, wk.second);
-      for (const u32 a : *at) s += std::format("{}.", a);
+      for (const u32 a : at) s += std::format("{}.", a);
       s += ",";
     }
     s += "] Sp[";

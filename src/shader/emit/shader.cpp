@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <string>
 
 #include "larp/shader/emit/emit.h"
@@ -16,6 +17,8 @@ namespace {
 struct LinkRequest {
   bool pixel = true;
   bool applied = false;
+  bool pack_columns = false;
+  std::vector<container::SigElement> narrowed;
   std::vector<container::SigElement> omitted;
 };
 thread_local LinkRequest* link_request = nullptr;
@@ -24,6 +27,8 @@ bool specialize(LinkRequest& request, bitcode::Module& m, std::vector<container:
   request.applied = false;
   if (request.pixel) request.omitted.clear();
   std::vector<u32> ids;
+  std::vector<u8> masks;
+  usize narrowed = 0;
   std::vector<container::SigElement> kept;
   for (const auto& e : fields) {
     bool drop = false;
@@ -39,25 +44,52 @@ bool specialize(LinkRequest& request, bitcode::Module& m, std::vector<container:
       }
     }
     ids.push_back(drop ? bitcode::kOmitted : static_cast<u32>(kept.size()));
-    if (!drop) kept.push_back(e);
+    u8 mask = 0;
+    if (request.pack_columns && !drop && e.kind == 0 && e.row && e.cols > 1 && e.cols <= 4 &&
+        e.interp != 6 && e.interp != 7) {
+      if (request.pixel) {
+        if (e.usage != 0 && e.usage < (1u << e.cols) - 1) {
+          mask = e.usage;
+          request.narrowed.push_back(e);
+        }
+      } else {
+        for (const auto& other : request.narrowed) {
+          if (other.name != e.name || other.index != e.index) continue;
+          if (mask || other.row != e.row || other.col != e.col || other.cols != e.cols || other.comp != e.comp ||
+              (e.usage & other.usage) != other.usage) return false;
+          mask = other.usage;
+        }
+      }
+    }
+    masks.push_back(mask);
+    if (drop) continue;
+    kept.push_back(e);
+    if (mask != 0) {
+      ++narrowed;
+      auto& field = kept.back();
+      field.cols = static_cast<u8>(std::popcount(mask));
+      field.usage = static_cast<u8>((1u << field.cols) - 1);
+    }
   }
   if (fields.size() - kept.size() != request.omitted.size()) return false;
-  if (!bitcode::remap_signature(m, ids, request.pixel)) return false;
+  if (narrowed != request.narrowed.size()) return false;
+  if (!bitcode::remap_signature(m, ids, request.pixel, masks)) return false;
   fields = std::move(kept);
   request.applied = true;
   return true;
 }
 }  // namespace
 
-std::optional<MeshPair> link_mesh(std::span<const u8> mesh, std::span<const u8> pixel) {
+std::optional<MeshPair> link_mesh(std::span<const u8> mesh, std::span<const u8> pixel, bool pack_columns) {
   if (link_request || !translation_options().sdk_layout) return std::nullopt;
   LinkRequest request;
+  request.pack_columns = pack_columns;
   struct Reset {
     ~Reset() { link_request = nullptr; }
   } reset;
   link_request = &request;
   auto ps = translate(pixel);
-  if (!ps || !request.applied || request.omitted.empty()) return std::nullopt;
+  if (!ps || !request.applied || (request.omitted.empty() && request.narrowed.empty())) return std::nullopt;
   request.pixel = false;
   request.applied = false;
   auto ms = translate(mesh);
@@ -479,7 +511,7 @@ std::vector<u8> Shader::finish() {
   // The clean-up, before anything is declared about the code: a feature whose
   // last use it removed must not be declared (the validator compares the
   // flags with what the code uses).
-  const u32 passes = shader_opt() & kOptModule;
+  const u32 passes = shader_opt() & (kOptModule | kOptFuse | kOptGuards | kOptZeroPair | kOptLoopTables | kOptDynamicSmem | kOptDefer);
   if (passes != 0) {
     m.optimise(passes);
     const auto used = m.usage();

@@ -302,6 +302,19 @@ TEST(launcher_environment_is_launch_ps1s_for_each_console_and_input) {
   CHECK(off[L"LARP_NO_LIVE_QUADS"] == L"0");
 }
 
+TEST(launcher_native_amd_uses_cpp_options_and_bounded_preload) {
+  const Flavor gpu = flavor_of("Test 9 (Windows AMD)\r\nGraphics: C++ GPU layer and shader translator, Windows AMD.\r\n", Ini());
+  REQUIRE(gpu == Flavor::NativeAmd);
+  const Options base = options_of(gpu, "");
+  CHECK(base.at("preload_threads") == "auto" && !base.contains("fsr_fg_version") && !base.contains("heap_first_lane"));
+  auto env = env_of(Console::SeriesX, Input::Auto, gpu, base);
+  const auto workers = env.at(L"LARP_PRELOAD_THREADS");
+  CHECK(workers.size() == 1 && workers[0] >= L'1' && workers[0] <= L'8');
+  CHECK(env.at(L"LARP_ASYNC_PIPELINES") == L"1");
+  env = env_of(Console::SeriesX, Input::Auto, gpu, options_of(gpu, "preload_threads=high\npipeline_misses=wait\n"));
+  CHECK(env.at(L"LARP_PRELOAD_THREADS") == L"high" && !env.contains(L"LARP_ASYNC_PIPELINES"));
+}
+
 TEST(launcher_environment_with_a_graphics_mode) {
   // With a mode on, the shipped frame_rate and (NVIDIA) preload_threads count as not chosen.
   auto env = env_of(Console::SeriesX, Input::Auto, Flavor::Nvidia, options_of(Flavor::Nvidia, "graphics_mode = low\n"));

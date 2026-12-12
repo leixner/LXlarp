@@ -170,8 +170,7 @@ template <class A, class St>
     const usize released = slots.size();
     if (!changes->empty()) {
       joined(*changes);
-      const std::vector<u32> changed = picks.slots_meeting(*changes);
-      slots.insert(slots.end(), changed.begin(), changed.end());
+      picks.changed_slots(*changes, slots);
     }
     why[0] = written;
     why[1] = released - written;

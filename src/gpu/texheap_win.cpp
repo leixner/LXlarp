@@ -18,6 +18,14 @@
 #include "larp/gpu/resource.h"
 
 namespace larp::gpu::texheap {
+bool packed() noexcept {
+  static const bool enabled = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_TEXTURE_PACK", value, sizeof value) == 1 && value[0] == '1';
+  }();
+  return enabled;
+}
+
 namespace {
 
 constexpr std::string_view kModule = "larp_gpu::texheap";
@@ -33,8 +41,8 @@ constexpr GUID kPiece = {0x5c2e8e1b, 0x93f4, 0x4b0c, {0xa6, 0xd1, 0x3e, 0x7f, 0x
 struct Heaps {
   D3D12MA::Allocator* allocator = nullptr;
   // [0] textures that are no targets, [1] targets, [2] textures placed on
-  // 4 KiB (no targets).
-  D3D12MA::Pool* pools[3] = {};
+  // 4 KiB (no targets), [3] optional ordinary textures through 4 MiB.
+  D3D12MA::Pool* pools[4] = {};
   u64 block = 0;
 };
 
@@ -57,11 +65,11 @@ HRESULT create(ID3D12Device* device, IDXGIAdapter* adapter, u64 block, Heaps** h
   Heaps made;
   made.block = block;
   HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
-  for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+  for (int i = 0; SUCCEEDED(hr) && i < (packed() ? 4 : 3); ++i) {
     D3D12MA::POOL_DESC pool = {};
     pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
     pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
-    pool.BlockSize = block;
+    pool.BlockSize = packed() && i >= 2 ? kPackedBlock : block;
     hr = made.allocator->CreatePool(&pool, &made.pools[i]);
   }
   if (FAILED(hr)) {
@@ -107,7 +115,7 @@ bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_ALLOC
 // the textures on 4 KiB with `on_small`; `how` as place_texture's, without
 // the 4.
 HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
-              const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state, bool grow,
+              const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state,
               ID3D12Resource** texture, u32* how) {
   *texture = nullptr;
   *how = 0;
@@ -123,7 +131,10 @@ HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* des
     *how = 2;
   } else {
     D3D12MA::ALLOCATION_DESC in = {};
-    in.CustomPool = heaps->pools[on_small ? 2 : (target ? 1 : 0)];
+    int pool = on_small ? 2 : (target ? 1 : 0);
+    if (packed() && pool == 0 && info->SizeInBytes <= kPackedBlock / 2) pool = 3;
+    in.CustomPool = heaps->pools[pool];
+    const bool grow = cardmem::may_grow(packed() && pool >= 2 ? kPackedBlock : heaps->block);
     in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
     hr = heaps->allocator->AllocateMemory(&in, info, &piece);
     if (FAILED(hr) && !grow) {
@@ -147,7 +158,7 @@ HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* des
 }
 
 // A texture of `asked` in `state`, placed in a piece of a heap; `bytes` is
-// the piece's size. With `grow` its pool may make a heap for it; without, it
+// the piece's size. With budget room its pool may make a heap for it; without, it
 // is placed in the heaps there are, and only where none has room is a heap
 // made all the same (`how` 1: the texture is needed). A texture larger than
 // a heap gets a heap of its own (`how` 2). `how` has 4 added for a texture
@@ -155,7 +166,7 @@ HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* des
 // alignment would have. A texture the device said it places on 4 KiB and
 // then does not is placed at the default alignment.
 HRESULT place_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
-                      D3D12_RESOURCE_STATES state, bool grow, ID3D12Resource** texture, u64* bytes, u32* how,
+                      D3D12_RESOURCE_STATES state, ID3D12Resource** texture, u64* bytes, u32* how,
                       u64* saved) {
   *texture = nullptr;
   *how = 0;
@@ -166,7 +177,7 @@ HRESULT place_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_D
   D3D12_RESOURCE_ALLOCATION_INFO info = whole;
   if (on_4k(device, &desc, &info)) {
     *bytes = info.SizeInBytes;
-    if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, grow, texture, how))) {
+    if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, texture, how))) {
       *how += 4;
       *saved = whole.SizeInBytes - info.SizeInBytes;
       return S_OK;
@@ -174,7 +185,7 @@ HRESULT place_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_D
     desc.Alignment = 0;
   }
   *bytes = whole.SizeInBytes;
-  return place(heaps, device, &desc, &whole, false, state, grow, texture, how);
+  return place(heaps, device, &desc, &whole, false, state, texture, how);
 }
 
 // The bytes of the allocator's heaps of the card's own memory, and those of
@@ -191,6 +202,7 @@ void heap_blocks(Heaps* heaps, u64* count, u64* bytes) {
   *count = 0;
   *bytes = 0;
   for (D3D12MA::Pool* pool : heaps->pools) {
+    if (pool == nullptr) continue;
     D3D12MA::Statistics s = {};
     pool->GetStatistics(&s);
     *count += s.BlockCount;
@@ -239,7 +251,8 @@ Heaps* allocator(ID3D12Device* device) {
       log_text(Level::Info, kModule,
                std::format("placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the "
                            "layer's pools, a heap made while the card's budget allows",
-                           block() >> 20));
+                           packed() ? std::format("{} or {}", kPackedBlock >> 20, block() >> 20)
+                                    : std::to_string(block() >> 20)));
       g_allocator.store(made, std::memory_order_release);
     } else {
       log_text(Level::Error, kModule,
@@ -265,8 +278,7 @@ ID3D12Resource* texture(const D3D12_RESOURCE_DESC* desc, u32 state, const std::s
   ID3D12Resource* made = nullptr;
   u64 bytes = 0, saved = 0;
   u32 how = 0;
-  const bool grow = cardmem::may_grow(block());
-  const HRESULT hr = place_texture(heaps, device, desc, static_cast<D3D12_RESOURCE_STATES>(state), grow, &made,
+  const HRESULT hr = place_texture(heaps, device, desc, static_cast<D3D12_RESOURCE_STATES>(state), &made,
                                    &bytes, &how, &saved);
   if (FAILED(hr) || made == nullptr) {
     static std::once_flag said;

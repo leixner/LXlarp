@@ -309,6 +309,24 @@ template <class A>
   return a.gpu_handle(*host, found->second);
 }
 
+// Mirror the final word the GPU would load. A private list may contain
+// twins, byte views or null padding absent from the standing list. Read
+// the CPU copy only, never the mapped GPU upload area.
+inline std::optional<u32> direct_table_word(const State& st, bool compute, u8 slot, u32 dword,
+                                            std::span<const std::pair<u8, u32>> made) {
+  if (dword % 8 != 0) return std::nullopt;
+  const usize k = dword / 8;
+  for (const Placed& p : st.scratch.starts) {
+    if (p.slot != slot || k >= p.len) continue;
+    // A stage without any bound table can still have a dummy list.
+    if (std::ranges::none_of(made, [&](auto m) { return m.first == slot && m.second == p.offset * 8; }))
+      return std::nullopt;
+    if (p.source.own) return st.scratch.words.at(p.source.from + k);
+    return built_ref(st, compute, p.source.table).words.at(k);
+  }
+  return std::nullopt;
+}
+
 // table_lists: stage_lists with the state's scratch vectors (the words and
 // the starts emptied first).
 template <class A>

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <tuple>
@@ -32,6 +33,7 @@
 #include "larp/gpu/frame.h"
 #include "larp/gpu/neo.h"
 #include "larp/gpu/pipeline_ahead.h"
+#include "larp/gpu/pipeline_neighbors.h"
 #include "larp/gpu/pipeline_parts.h"
 #include "larp/gpu/pipeline_state.h"
 #include "larp/gpu/shader_cache.h"
@@ -1029,7 +1031,8 @@ void enqueue(const std::shared_ptr<Pending>& p) {
   // One made and released already has its blob: its first draw makes it,
   // unless the title created it during its world's load: a blob on disk is
   // not a live pipeline, so that one is made and kept now.
-  if (detail::queue_skips_warmed(p->warmed.load(kRelaxed), p->world.load(kRelaxed))) return;
+  if (detail::queue_skips_warmed(p->warmed.load(kRelaxed),
+                                 p->world.load(kRelaxed) || p->predicted.load(kRelaxed))) return;
   if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued);
 }
 
@@ -1102,6 +1105,7 @@ void progress() {
           LARP_LOG(Info, "gpu", "pipelines: every queued one is made, the title gets its input",
                    log_arg("made", made), log_arg("resident_graphics", g_kept_for_draws.load(kRelaxed)),
                    log_arg("loaded_with_blob", blobs::loaded()),
+                   log_arg("shared_live", blobs::shared_count()),
                    log_arg("skipped_with_blob", blobs::passed_over_count()),
                    log_arg("created_without_blob", blobs::made()), log_arg("manifest_skipped", manifest::skipped()));
           LARP_LOG(Info, "gpu", "pipelines: every queued one is made, the title gets its input (the makers)",
@@ -1167,17 +1171,68 @@ void listed() {
     // them again; only when both read whole.
     u64 without_shader = 0;
     if (const auto dir = blobs::dir()) {
-      auto read = created::read_listed(*dir, [&](std::shared_ptr<Pending> pending) {
-        auto p = shared(std::move(pending));
+      const auto mode = env("LARP_PIPELINE_NEIGHBORS");
+      const bool by_state = view(mode) == "state";
+      const bool ranked = view(mode) == "ranked";
+      const bool predict = (by_state || ranked || view(mode) == "1") && keep_drawn_pipelines_enabled() &&
+                           !quad_prewarm() && !async_pipelines_opt_in() && !drawn_keys().empty();
+      std::vector<std::shared_ptr<Pending>> graphics;
+      std::vector<neighbors::PriorDraw> history;
+      auto queue_one = [&](const std::shared_ptr<Pending>& p, bool quad) {
         enqueue(p);
         ++queued;
-        if (p->graphics != nullptr &&
-            (with_variant.contains(p->key()) || (quad_prewarm() && p->graphics->takes_quad_mask()))) {
+        if (quad) {
           enqueue(shared(Pending::quad_of(p)));
           ++variants;
         }
+      };
+      neighbors::Ranked plan;
+      if (ranked && predict) {
+        std::ifstream input(*dir / "ranked-pipelines.txt", std::ios::binary);
+        std::array<char, neighbors::Ranked::max_bytes + 1> bytes{};
+        input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (input.eof() && !input.bad())
+          plan = neighbors::Ranked::parse({bytes.data(), static_cast<usize>(input.gcount())});
+      }
+      const usize planned_bases = plan.bases.size(), planned_variants = plan.variants.size();
+      auto read = created::read_listed(*dir, [&](std::shared_ptr<Pending> pending) {
+        auto p = shared(std::move(pending));
+        const bool quad = p->graphics != nullptr && with_variant.contains(p->key());
+        if (ranked && predict && p->graphics != nullptr && !g_drawn_commit_low.load(kRelaxed)) {
+          const auto extra = plan.take(p->key(), {drawn_keys().contains(p->key()), quad},
+                                       p->graphics->takes_quad_mask());
+          if (extra.drawn) p->predicted.store(true, kRelaxed);
+          queue_one(p, quad || extra.quad);
+        } else if (predict && !ranked && p->graphics != nullptr) {
+          graphics.push_back(p);
+          history.push_back({drawn_keys().contains(p->key()), quad});
+        } else {
+          queue_one(p, quad || (p->graphics != nullptr && quad_prewarm() && p->graphics->takes_quad_mask()));
+        }
         return p;
       });
+      if (predict && ranked) {
+        LARP_LOG(Info, "gpu", "pipelines: extra ranked warmup requests",
+                 log_arg("bases", planned_bases - plan.bases.size()),
+                 log_arg("variants", planned_variants - plan.variants.size()));
+      } else if (predict) {
+        std::unordered_map<const GraphicsState*, neighbors::StateUse> states;
+        if (by_state)
+          for (usize i = 0; i < graphics.size(); ++i) states[graphics[i]->graphics.get()].note(history[i].drawn);
+        neighbors::NeighborBudget budget;
+        const auto initial = budget;
+        for (usize i = 0; i < graphics.size(); ++i) {
+          const auto& p = graphics[i];
+          neighbors::PriorDraw extra{};
+          if (!g_drawn_commit_low.load(kRelaxed))
+            extra = budget.select(history, i, p->graphics->takes_quad_mask(),
+                                  !by_state || states.at(p->graphics.get()).frequent());
+          if (extra.drawn) p->predicted.store(true, kRelaxed);
+          queue_one(p, history[i].quad || extra.quad);
+        }
+        LARP_LOG(Info, "gpu", "pipelines: additional neighbors selected",
+                 log_arg("bases", initial.bases - budget.bases), log_arg("variants", initial.variants - budget.variants));
+      }
       if (read) {
         without_shader = read->without_shader;
         (void)created::seed(std::move(*read));
@@ -1556,7 +1611,8 @@ void Pending::make() {
   const bool made_ahead = ahead::keeps(compute, g_drawn_commit_low.load(kRelaxed));
   const bool in_world =
       made_ahead ||
-      (!compute && detail::kept_under_commit_guard(world.load(kRelaxed), g_drawn_commit_low.load(kRelaxed)));
+      (!compute && detail::kept_under_commit_guard(world.load(kRelaxed) || predicted.load(kRelaxed),
+                                                    g_drawn_commit_low.load(kRelaxed)));
   const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || in_world;
   const bool warming = needs_blob_only(keep_resident);
   // Avoid producing disk blobs for unseen permutations on a translator change.

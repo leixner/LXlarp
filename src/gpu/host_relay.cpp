@@ -233,28 +233,32 @@ std::optional<CardPlan> card_before(Host& host, std::span<const Declared> back, 
   // The compute flights in the air the sends below go behind: the newest, and the host copies they name (none: one
   // of them is not known). Taken before the order of the queue is held.
   std::optional<std::pair<u64, std::optional<std::unordered_set<usize>>>> air;
-  (void)k.flights(host, queues::kCompute, 0, [&](std::span<const FlightAt> flights, u64 waited) {
-    std::vector<const FlightAt*> live;
-    for (const FlightAt& f : flights) {
-      if (f.fence > waited) live.push_back(&f);
-    }
-    if (live.empty()) return;
-    const u64 latest = live.back()->fence;
-    std::optional<std::unordered_set<usize>> named(std::in_place);
-    for (const FlightAt* f : live) {
-      if (f->touch != nullptr && named) {
-        const Touch& t = *f->touch;
-        named->insert(t.held.begin(), t.held.end());
-        for (const auto& [copy, ranges] : t.reads) named->insert(copy);
-        for (const auto& [copy, ranges] : t.writes) named->insert(copy);
-        for (const auto& [copy, ranges] : t.steps) named->insert(copy);
-        named->insert(t.card.begin(), t.card.end());
-      } else {
-        named.reset();
+  if (k.send_fence) {
+    if (const u64 fence = k.send_fence(host)) air.emplace(fence, std::nullopt);
+  } else {
+    (void)k.flights(host, queues::kCompute, 0, [&](std::span<const FlightAt> flights, u64 waited) {
+      std::vector<const FlightAt*> live;
+      for (const FlightAt& f : flights) {
+        if (f.fence > waited) live.push_back(&f);
       }
-    }
-    air.emplace(latest, std::move(named));
-  });
+      if (live.empty()) return;
+      const u64 latest = live.back()->fence;
+      std::optional<std::unordered_set<usize>> named(std::in_place);
+      for (const FlightAt* f : live) {
+        if (f->touch != nullptr && named) {
+          const Touch& t = *f->touch;
+          named->insert(t.held.begin(), t.held.end());
+          for (const auto& [copy, ranges] : t.reads) named->insert(copy);
+          for (const auto& [copy, ranges] : t.writes) named->insert(copy);
+          for (const auto& [copy, ranges] : t.steps) named->insert(copy);
+          named->insert(t.card.begin(), t.card.end());
+        } else {
+          named.reset();
+        }
+      }
+      air.emplace(latest, std::move(named));
+    });
+  }
   // With the relay: the order of the queue is held from here until what is taken is on the queue, and the taking is
   // numbered.
   std::unique_lock<std::mutex> order;

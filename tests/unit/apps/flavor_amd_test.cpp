@@ -34,7 +34,7 @@ TEST(flavor_amd_options_are_the_amd_lines_switches) {
   CHECK(all[3].key == "cores" && all[3].var == "LARP_CORES");
   CHECK(all[4].key == "fsr_fg_version" && all[4].var == "LARP_FSR_FG_VERSION");
   // The settings reader passes over them in the AMD flavor alone, and they are no options of the table.
-  for (const amd::Option& o : all) CHECK(hle::settings::flavor_key(o.key) == flavor::kAmd);
+  for (const amd::Option& o : all) CHECK(hle::settings::flavor_key(o.key) == flavor::kAmdSettings);
   CHECK(!hle::settings::flavor_key("pipeline_cache_dir") && !hle::settings::flavor_key("reflex"));
 }
 

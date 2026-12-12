@@ -1131,6 +1131,9 @@ struct Optimiser {
       for (usize n = children.size(); n-- > 0;) steps.push_back(Step{true, children[n], 0, 0, 0});
     }
     if (!changed) return false;
+    // Keep only the base current. Never redirect a candidate load to a
+    // different block or an earlier instruction after commoning.
+    for (auto& word : m.smem_) word.base = resolve(repl, word.base);
     // Everything that read a replaced value reads its replacement (joins
     // read values from blocks walked after them).
     for (Block& blk : m.blocks_) {
@@ -1390,7 +1393,8 @@ struct Optimiser {
       if (md.kind == MdDef::Value && md.value.kind == V::Func) md.value = V::func(at(to, md.value.index));
   }
 
-  bool remap(std::span<const u32> ids, bool pixel) {
+  bool remap(std::span<const u32> ids, bool pixel, std::span<const u8> masks) {
+    if (!masks.empty() && masks.size() != ids.size()) return false;
     // Only vertex stores may disappear. An actual read of an omitted
     // input invalidates the whole specialization, even in a dead block.
     for (auto& block : m.blocks_) {
@@ -1410,6 +1414,18 @@ struct Optimiser {
               if (pixel) return false;
               continue;
             }
+            const u32 keep = masks.empty() ? 0u : masks[static_cast<usize>(old->second)];
+            if (keep != 0) {
+              if (keep > 15 || op.args.size() < 4) return false;
+              const auto col = int_k(op.args[3]);
+              if (!col || col->first != 8 || col->second >= 4) return false;
+              const u32 bit = 1u << static_cast<u32>(col->second);
+              if ((keep & bit) == 0) {
+                if (pixel) return false;
+                continue;
+              }
+              op.args[3] = m.i8_const(static_cast<u8>(std::popcount(keep & (bit - 1))));
+            }
             op.args[1] = m.i32_const(next);
           }
         }
@@ -1418,6 +1434,528 @@ struct Optimiser {
       block.body.resize(kept);
     }
     return !m.failed();
+  }
+
+  // Two consecutive diamonds with the same SSA predicate execute the same
+  // lanes on corresponding arms. Join those arms so ordinary block-local
+  // reuse can see repeated wave reads, buffer loads and address arithmetic.
+  // Do not cross an observable effect or speculate either arm.
+  bool fuse_branches() {
+    if (m.blocks_.size() < 7) return false;
+    const auto fx = effects();
+    const Tree tree = dominator_tree();
+    auto& blocks = m.blocks_;
+    bool changed = false;
+    std::vector<bool> pinned(m.insts_.size());
+    const auto join = [&](usize h) -> std::optional<usize> {
+      const auto& t = blocks[h].term;
+      if (!t || t->kind != Term::CondBr || t->cond.kind != V::Inst || t->taken == t->other) return {};
+      const Block& a = at(blocks, t->taken);
+      const Block& b = at(blocks, t->other);
+      if (!a.phis.empty() || !b.phis.empty() || tree.preds[t->taken].size() != 1 ||
+          tree.preds[t->other].size() != 1 || !a.term || a.term->kind != Term::Br || a.term != b.term ||
+          at(tree.preds, a.term->taken).size() != 2) return {};
+      return a.term->taken;
+    };
+    const auto depends = [&](u32 i) {
+      bool found = false;
+      for_each_operand(at(m.insts_, i).op, [&](V v) {
+        if (v.kind == V::Inst && at(pinned, v.index)) found = true;
+      });
+      return found;
+    };
+    const auto fuse = [&](usize h) {
+      const auto mid = join(h);
+      if (!mid) return false;
+      const auto end = join(*mid);
+      if (!end) return false;
+      const Term first = *blocks[h].term, next = *blocks[*mid].term;
+      if (first.cond != next.cond) return false;
+      const usize region[] = {h, first.taken, first.other, *mid, next.taken, next.other, *end};
+      for (usize i = 1; i < 7; ++i) {
+        if (!region[i]) return false;
+        for (usize j = 0; j < i; ++j) if (region[i] == region[j]) return false;
+      }
+      for (usize i = 1; i < 6; ++i)
+        for (const u32 id : blocks[region[i]].body)
+          if (class_of(fx, id) == Effect::Writes) return false;
+
+      // A join instruction that depends on either arm must stay after both.
+      // Keep lane operations there too. Other instructions execute for the
+      // same lanes at the head, even when the second branch needs them.
+      Block& bridge = blocks[*mid];
+      Block& tail = blocks[*end];
+      for (const u32 i : bridge.phis) pinned[i] = true;
+      for (const u32 i : bridge.body) pinned[i] = class_of(fx, i) == Effect::Lanes || depends(i);
+      bool safe = true;
+      for (const usize arm : {next.taken, next.other})
+        for (const u32 i : blocks[arm].body) if (depends(i)) safe = false;
+      for (const u32 i : tail.phis) {
+        if (depends(i)) safe = false;
+        for (const auto& edge : m.insts_[i].op.incoming)
+          if (edge.second != next.taken && edge.second != next.other) safe = false;
+      }
+      if (safe) {
+        auto& head = blocks[h].body;
+        std::vector<u32> after;
+        for (const u32 i : bridge.body) (pinned[i] ? after : head).push_back(i);
+        tail.body.insert(tail.body.begin(), after.begin(), after.end());
+        for (const u32 i : tail.phis)
+          for (auto& edge : m.insts_[i].op.incoming)
+            edge.second = edge.second == next.taken ? first.taken : first.other;
+        tail.phis.insert(tail.phis.end(), bridge.phis.begin(), bridge.phis.end());
+        const auto append = [&](usize a, usize b) {
+          auto& body = blocks[a].body;
+          body.insert(body.end(), blocks[b].body.begin(), blocks[b].body.end());
+          blocks[a].term = Term::br(*end);
+          blocks[b] = Block{{}, {}, Term::ret()};
+        };
+        append(first.taken, next.taken);
+        append(first.other, next.other);
+      }
+      for (const u32 i : bridge.phis) pinned[i] = false;
+      for (const u32 i : bridge.body) pinned[i] = false;
+      if (safe) bridge = Block{{}, {}, Term::ret()};
+      return safe;
+    };
+    // Only predecessor counts are consulted. Each surviving block keeps
+    // its incoming edge count, including the final join of a fused pair.
+    for (const usize h : tree.order)
+      while (fuse(h)) changed = true;
+    return changed;
+  }
+
+  // A guard can occur with many different fallback values in a reduced
+  // decision diagram. Factor a ? (b ? x : y) : y into (a ? b : false) ? x : y.
+  // The inner predicate stays masked on lanes where it was not evaluated.
+  // Restrict the rewrite to a single-use select in this block so its entire
+  // cost goes away, even if no other guard happens to share the predicate.
+  bool share_guards() {
+    std::vector<u32> uses(m.insts_.size(), 0);
+    const auto note = [&](V v) {
+      if (v.kind == V::Inst) ++at(uses, v.index);
+    };
+    for (const auto& block : m.blocks_) {
+      for (const u32 i : block.phis) for_each_operand(at(m.insts_, i).op, note);
+      for (const u32 i : block.body) for_each_operand(at(m.insts_, i).op, note);
+      if (block.term && block.term->kind == Term::CondBr) note(block.term->cond);
+    }
+    bool changed = false;
+    std::vector<usize> owner(uses.size(), kNoBlock);
+    for (usize b = 0; b < m.blocks_.size(); ++b) {
+      auto& body = m.blocks_[b].body;
+      std::vector<u32> original;
+      original.swap(body);
+      body.reserve(original.size());
+      for (const u32 i : original) {
+        const auto factor = [&](bool on_true) {
+          const Op& outer = at(m.insts_, i).op;
+          const V child = on_true ? outer.b : outer.c;
+          const V common = on_true ? outer.c : outer.b;
+          if (child.kind != V::Inst || child.index >= uses.size() ||
+              owner[child.index] != b || uses[child.index] != 1) return false;
+          const Op& inner = m.insts_[child.index].op;
+          if (inner.kind != Op::Select || (common != inner.b && common != inner.c)) return false;
+          const V x = inner.b, y = inner.c, test = inner.a, gate = outer.a;
+          const V fallback = m.bool_const(common == x);
+          const V pred = on_true ? m.select(b, gate, test, fallback) : m.select(b, gate, fallback, test);
+          // select can grow insts_, so acquire references again here.
+          Op& result = m.insts_[i].op;
+          result.a = pred;
+          result.b = x;
+          result.c = y;
+          return true;
+        };
+        if (at(m.insts_, i).op.kind == Op::Select && (factor(true) || factor(false))) changed = true;
+        body.push_back(i);
+        owner[i] = b;
+      }
+    }
+    return changed;
+  }
+
+  // For normal constant K, (x == 0 ? +0 : x*K) differs from x*K
+  // only in the sign of zero. Require every user to ignore that sign.
+  // A second multiply qualifies only if its sole use selects +0 when
+  // the first result is zero, even when its other operand is NaN or Inf.
+  void simplify_zero_pairs() {
+    const auto op_of = [&](V v) -> const Op* {
+      return v.kind == V::Inst ? &at(m.insts_, v.index).op : nullptr;
+    };
+    const auto float_bits = [&](V v) -> std::optional<u32> {
+      if (v.kind != V::Const) return std::nullopt;
+      const auto& [ty, k] = at(m.consts_, v.index);
+      if (k.kind != Const::Float || at(m.types_, ty.id).kind != TypeDef::Float) return std::nullopt;
+      return static_cast<u32>(k.value);
+    };
+    const auto tests_zero = [&](V test, V x) {
+      const Op* o = op_of(test);
+      return o && o->kind == Op::Cmp && o->code == pred::kOeq &&
+             ((o->a == x && float_bits(o->b) == 0u) || (o->b == x && float_bits(o->a) == 0u));
+    };
+    const auto mul = [](const Op& o) { return o.kind == Op::Bin && o.code == static_cast<u32>(Bin::Mul); };
+    struct Use { u32 count = 0, last = 0; bool candidate = false; };
+    std::vector<Use> uses(m.insts_.size());
+    for (const Block& b : m.blocks_) {
+      const auto scan = [&](u32 i) {
+        const Op& o = at(m.insts_, i).op;
+        for_each_operand(o, [&](V v) {
+          if (v.kind != V::Inst) return;
+          Use& u = at(uses, v.index);
+          ++u.count;
+          u.last = i;
+        });
+        if (o.kind != Op::Select || float_bits(o.b) != 0u) return;
+        const Op* product = op_of(o.c);
+        if (!product || !mul(*product)) return;
+        const auto matches = [&](V k, V x) {
+          const u32 exp = float_bits(k).value_or(0) & 0x7f800000u;
+          return exp != 0 && exp != 0x7f800000u && tests_zero(o.a, x);
+        };
+        uses[i].candidate = matches(product->a, product->b) || matches(product->b, product->a);
+      };
+      for (u32 i : b.phis) scan(i);
+      for (u32 i : b.body) scan(i);
+    }
+    for (const Block& b : m.blocks_) {
+      const auto check = [&](u32 i) {
+        const Op& o = at(m.insts_, i).op;
+        if (o.kind == Op::Cmp) return;
+        if (o.kind == Op::Cast && (o.code == static_cast<u32>(Cast::FpToUi) ||
+                                   o.code == static_cast<u32>(Cast::FpToSi))) return;
+        for_each_operand(o, [&](V v) {
+          if (v.kind != V::Inst || !at(uses, v.index).candidate) return;
+          if (mul(o) && uses[i].count == 1) {
+            const Op& next = at(m.insts_, uses[i].last).op;
+            if (next.kind == Op::Select && next.c == V::inst(i) && float_bits(next.b) == 0u) {
+              const Op* guard = op_of(next.a);
+              // Require an OR so the retained guard cannot itself be a candidate.
+              if (guard && guard->kind == Op::Bin && guard->code == static_cast<u32>(Bin::Or) &&
+                  (tests_zero(guard->a, v) || tests_zero(guard->b, v))) return;
+            }
+          }
+          uses[v.index].candidate = false;
+        });
+      };
+      for (u32 i : b.phis) check(i);
+      for (u32 i : b.body) check(i);
+    }
+    for (const Block& b : m.blocks_) {
+      for (u32 i : b.body) {
+        map_operands(at(m.insts_, i).op, [&](V& v) {
+          if (v.kind == V::Inst && at(uses, v.index).candidate) v = at(m.insts_, v.index).op.c;
+        });
+      }
+    }
+  }
+
+  // Conservative unsigned upper bound and guaranteed alignment, in
+  // powers of two capped at dword alignment. Never infer a small maximum
+  // from a wrapped product. Unknown inputs still gain bounds from masks.
+  struct Range { u64 high = 0xffff'ffffu; unsigned zeros = 0; };
+
+  Range address_range(V v, unsigned depth = 0) const {
+    constexpr u64 top = 0xffff'ffffu;
+    if (const auto k = int_k(v); k && k->first == 32) {
+      const u64 n = k->second;
+      return {n, (n & 1) ? 0u : (n & 2) ? 1u : 2u};
+    }
+    if (v.kind != V::Inst || depth >= 9) return {};
+    const Inst& inst = at(m.insts_, v.index);
+    const Op& o = inst.op;
+    if (o.kind != Op::Bin || int_bits(inst.ty) != 32u) return {};
+    const Range a = address_range(o.a, depth + 1);
+    const Range b = address_range(o.b, depth + 1);
+    switch (static_cast<Bin>(o.code)) {
+      case Bin::Add: return {std::min(top, a.high + b.high), std::min(a.zeros, b.zeros)};
+      case Bin::Mul: return {std::min(top, a.high * b.high), std::min(2u, a.zeros + b.zeros)};
+      case Bin::And: return {std::min(a.high, b.high), std::max(a.zeros, b.zeros)};
+      case Bin::LShr:
+      case Bin::Shl: {
+        const auto amount = int_k(o.b);
+        if (!amount || amount->second >= 32) return {};
+        const auto n = static_cast<unsigned>(amount->second);
+        if (static_cast<Bin>(o.code) == Bin::LShr)
+          return {a.high >> n, a.zeros > n ? a.zeros - n : 0u};
+        return {std::min(top, a.high << n), std::min(2u, a.zeros + n)};
+      }
+      default: return {};
+    }
+  }
+
+  // Widen only runs of live single-use reads from one original instruction.
+  // No operation with side effects occurs between its generated words.
+  // An ordinary raw view shifts by at most 15 bytes, so even the final
+  // address stays below the clamp. A heap view adds at most 0x7fff0000:
+  // the sum cannot wrap and every byte at or beyond the clamp is outside
+  // that SRV. Raw SRV loads return zero independently per missing dword.
+  bool widen_smem() {
+    if (m.smem_.empty()) return false;
+    constexpr u64 limit = 0x7fff'0000u;
+#ifdef LARP_OPT_HAS_SHADER_H
+    static_assert(limit == shader::kConstantsReach);
+#endif
+    std::vector<usize> owner(m.insts_.size(), kNoBlock);
+    std::vector<u32> uses(m.insts_.size());
+    const auto note = [&](V v) { if (v.kind == V::Inst) ++at(uses, v.index); };
+    for (usize b = 0; b < m.blocks_.size(); ++b) {
+      const auto& block = m.blocks_[b];
+      for (u32 i : block.phis) for_each_operand(at(m.insts_, i).op, note);
+      for (u32 i : block.body) {
+        at(owner, i) = b;
+        for_each_operand(at(m.insts_, i).op, note);
+      }
+      if (block.term && block.term->kind == Term::CondBr) note(block.term->cond);
+    }
+    bool changed = false;
+    usize start = 0;
+    Range range;
+    for (usize i = 0; i < m.smem_.size(); ++i) {
+      const auto& word = m.smem_[i];
+      if (word.lane == 0) {
+        range = address_range(word.base);
+        start = i;
+      }
+      if (range.zeros < 2 || range.high + 4ull * word.lane > limit ||
+          word.load.kind != V::Inst || word.value.kind != V::Inst) {
+        start = i + 1;
+        continue;
+      }
+      const auto slot = at(owner, word.load.index);
+      Op& extract = at(m.insts_, word.value.index).op;
+      const Op& read = at(m.insts_, word.load.index).op;
+      if (slot == kNoBlock || at(owner, word.value.index) != slot || uses[word.load.index] != 1 ||
+          extract.kind != Op::Extract || extract.a != word.load || extract.code != 0 ||
+          read.kind != Op::Call || read.args.size() != 6 || m.int_value(read.args[4]) != 1) {
+        start = i + 1;
+        continue;
+      }
+      if (start == i) continue;
+      const auto& first = m.smem_[start];
+      Op& head = at(m.insts_, first.load.index).op;
+      const u32 lane = static_cast<u32>(i - start);
+      if (lane >= 4 || first.lane + lane != word.lane || first.base != word.base ||
+          owner[first.load.index] != slot || head.args[1] != read.args[1]) {
+        start = i;
+        continue;
+      }
+      head.args[4] = m.i8_const(static_cast<u8>((2u << lane) - 1));
+      extract.a = first.load;
+      extract.code = lane;
+      changed = true;
+    }
+    m.smem_.clear();
+    return changed;
+  }
+
+  // A loop header with an unconditional incoming edge from its immediate
+  // dominator executes on every visit to that predecessor. Only lift reads
+  // from the host's immutable tables and their lane-local arithmetic.
+  // Never move wave operations, mutable views or calls through heap handles.
+  bool lift_loop_tables() {
+    const Tree tree = dominator_tree();
+    const auto ff = fixed_funcs();
+    std::vector<usize> owner(m.insts_.size(), kNoBlock);
+    for (usize b : tree.order) {
+      for (u32 i : m.blocks_[b].phis) owner[i] = b;
+      for (u32 i : m.blocks_[b].body) owner[i] = b;
+    }
+    bool changed = false;
+    std::vector<u32> lift;
+    // Inner loops first, so an outer header can lift the same chain again.
+    for (usize n = tree.order.size(); n > 0; --n) {
+      const usize pre = tree.order[n - 1];
+      Block& before = m.blocks_[pre];
+      if (!before.term || before.term->kind != Term::Br) continue;
+      const usize h = before.term->taken;
+      if (tree.preds[h].size() < 2 ||
+          std::find(tree.children[pre].begin(), tree.children[pre].end(), h) == tree.children[pre].end())
+        continue;
+      auto& body = m.blocks_[h].body;
+      lift.clear();
+      bool table = false;
+      for (u32 i : body) {
+        const Op& op = m.insts_[i].op;
+        // In SSA a definition outside the header used by a non-phi in
+        // the header already dominates the preheader. Header phis stay.
+        bool invariant = true;
+        for_each_operand(op, [&](V v) {
+          if (v.kind == V::Inst && at(owner, v.index) == h) invariant = false;
+        });
+        if (!invariant) continue;
+        if (op.kind == Op::Call) {
+          if (fixed_read(i, false, ff)) {
+            table = true;
+          } else if (at(m.funcs_, op.code).name != "dx.op.binary.i32") {
+            continue;
+          }
+        } else if (op.kind != Op::Bin && op.kind != Op::Cast && op.kind != Op::Cmp &&
+                   op.kind != Op::Select && op.kind != Op::Extract) {
+          continue;
+        }
+        owner[i] = pre;
+        lift.push_back(i);
+      }
+      if (!table) {
+        for (u32 i : lift) owner[i] = h;
+        continue;
+      }
+      before.body.insert(before.body.end(), lift.begin(), lift.end());
+      std::erase_if(body, [&](u32 i) { return owner[i] != h; });
+      changed = true;
+    }
+    return changed;
+  }
+
+  // A static proxy for register pressure. Count distinct SSA values live
+  // on entry to each block, following phi operands on their incoming edges.
+  // Propagate one value at a time so we need no blocks-by-values matrix.
+  struct LiveCost { usize peak = 0, total = 0; };
+
+  std::optional<LiveCost> live_cost(const Tree& tree, const std::vector<usize>& owner) const {
+    struct Edge { usize block, next; };
+    std::vector<Edge> edges;
+    std::vector<usize> head(m.insts_.size(), kNoBlock);
+    std::vector<u32> alias(m.insts_.size());
+    for (usize b : tree.order) {
+      const Block& block = m.blocks_[b];
+      for (u32 id : block.phis) alias[id] = id;
+      for (u32 id : block.body) {
+        const Op& op = m.insts_[id].op;
+        alias[id] = op.kind == Op::Cast && op.code == static_cast<u32>(Cast::Bitcast) &&
+                    op.a.kind == V::Inst ? at(alias, op.a.index) : id;
+      }
+    }
+    const auto note = [&](V v, usize b) {
+      if (v.kind != V::Inst) return;
+      const u32 id = at(alias, v.index);
+      if (owner[id] == b) return;
+      edges.push_back({b, head[id]});
+      head[id] = edges.size() - 1;
+    };
+    for (usize b : tree.order) {
+      const auto& block = m.blocks_[b];
+      for (u32 id : block.phis)
+        for (const auto& [v, pred] : m.insts_[id].op.incoming) note(v, pred);
+      for (u32 id : block.body)
+        for_each_operand(m.insts_[id].op, [&](V v) { note(v, owner[id]); });
+      if (block.term && block.term->kind == Term::CondBr) note(block.term->cond, b);
+    }
+    LiveCost cost;
+    std::vector<usize> seen(m.blocks_.size(), kNoBlock), live(m.blocks_.size()), todo;
+    for (usize id = 0; id < head.size(); ++id) {
+      for (usize e = head[id]; e != kNoBlock; e = edges[e].next) todo.push_back(edges[e].block);
+      while (!todo.empty()) {
+        const usize b = todo.back();
+        todo.pop_back();
+        if (b == owner[id] || at(seen, b) == id) continue;
+        seen[b] = id;
+        cost.peak = std::max(cost.peak, ++live[b]);
+        // Fall back to the original layout on pathological control flow.
+        if (++cost.total > 4'000'000) return std::nullopt;
+        for (usize pred : tree.preds[b]) todo.push_back(pred);
+      }
+    }
+    return cost;
+  }
+
+  // Schedule computations at the nearest common dominator of their uses.
+  // Work backwards so a chain follows its consumers. Never duplicate a
+  // definition, change which lanes participate in a wave operation or
+  // move a read across a possible write to its buffer.
+  void defer_values() {
+    if (m.blocks_.size() < 2) return;
+    const Tree tree = dominator_tree();
+    const usize size = m.blocks_.size();
+    std::vector<usize> parent(size, 0), depth(size, 0), rank(size, 0);
+    for (usize i = 0; i < tree.order.size(); ++i) {
+      const usize b = tree.order[i];
+      rank[b] = i;
+      for (usize child : tree.children[b]) {
+        parent[child] = b;
+        depth[child] = depth[b] + 1;
+      }
+    }
+    // Intervals spanned by backwards edges cover every cycle, including
+    // irreducible ones. Never start or finish a move inside such a region.
+    std::vector<bool> cyclic(size);
+    usize end = 0;
+    for (usize b : tree.order) {
+      for (usize p : tree.preds[b])
+        if (rank[p] >= rank[b]) end = std::max(end, rank[p] + 1);
+      cyclic[b] = rank[b] < end;
+    }
+    const auto common = [&](usize a, usize b) {
+      if (a == kNoBlock) return b;
+      while (a != b) {
+        if (depth[a] >= depth[b]) a = parent[a];
+        else b = parent[b];
+      }
+      return a;
+    };
+    const auto ff = fixed_funcs();
+    const bool readonly = !stores_to_buffers();
+    const auto eligible = [&](u32 id) {
+      const Op& o = at(m.insts_, id).op;
+      if (o.kind != Op::Call)
+        return o.kind == Op::Bin || o.kind == Op::Cast || o.kind == Op::Extract ||
+               o.kind == Op::Cmp || o.kind == Op::Select;
+      if (fixed_read(id, readonly, ff)) return true;
+      const std::string_view name = at(m.funcs_, o.code).name;
+      if (name == "dx.op.unary.f32" && !o.args.empty()) {
+        // Whitelist arithmetic only. Derivatives share this declaration.
+        const auto op = m.int_value(o.args[0]);
+        return op && *op >= 6 && *op <= 29;
+      }
+      return name == "dx.op.binary.i32" || name == "dx.op.binary.f32" ||
+             name == "dx.op.tertiary.f32" || name == "dx.op.legacyF16ToF32" ||
+             name == "dx.op.legacyF32ToF16";
+    };
+    std::vector<usize> use(m.insts_.size(), kNoBlock);
+    std::vector<bool> pinned(m.insts_.size());
+    std::vector<std::vector<u32>> incoming(size);
+    std::vector<usize> original(m.insts_.size(), kNoBlock);
+    for (usize b : tree.order) {
+      for (u32 id : m.blocks_[b].phis) original[id] = b;
+      for (u32 id : m.blocks_[b].body) original[id] = b;
+      const auto& block = m.blocks_[b];
+      // Edge uses, possibly from a backedge, stay at their original sites.
+      for (u32 i : block.phis)
+        for_each_operand(at(m.insts_, i).op, [&](V v) {
+          if (v.kind == V::Inst) at(pinned, v.index) = true;
+        });
+      if (block.term && block.term->kind == Term::CondBr && block.term->cond.kind == V::Inst)
+        at(pinned, block.term->cond.index) = true;
+    }
+    for (auto it = tree.order.rbegin(); it != tree.order.rend(); ++it) {
+      const usize b = *it;
+      auto& body = m.blocks_[b].body;
+      for (auto pos = body.rbegin(); pos != body.rend(); ++pos) {
+        const u32 id = *pos;
+        usize dest = use[id];
+        if (dest == kNoBlock || dest == b || pinned[id] || cyclic[b] || cyclic[dest] ||
+            common(b, dest) != b || !eligible(id)) dest = b;
+        if (dest != b) incoming[dest].push_back(id);
+        use[id] = dest;
+        for_each_operand(at(m.insts_, id).op, [&](V v) {
+          if (v.kind == V::Inst) at(use, v.index) = common(at(use, v.index), dest);
+        });
+      }
+    }
+    for (usize b : tree.order)
+      for (u32 id : m.blocks_[b].phis) use[id] = b;
+    if (use == original) return;
+    const auto before = live_cost(tree, original);
+    if (!before) return;
+    const auto after = live_cost(tree, use);
+    if (!after || after->peak > before->peak || after->total > before->total) return;
+    // Producers in earlier blocks are visited after their consumers.
+    // Restore definition order before the destination's original body.
+    for (usize b : tree.order) {
+      std::erase_if(m.blocks_[b].body, [&](u32 id) { return use[id] != b; });
+      const auto& moved = incoming[b];
+      if (!moved.empty()) m.blocks_[b].body.insert(m.blocks_[b].body.begin(), moved.rbegin(), moved.rend());
+    }
   }
 
   // Runs the clean-up passes named in `passes`.
@@ -1432,12 +1970,30 @@ struct Optimiser {
         if (!changed) break;
       }
     }
+    if ((passes & kOptFuse) && fuse_branches()) {
+      for (int n = 0; n < 2 && merge(passes); ++n) {}
+    }
+    if ((passes & kOptGuards) && (passes & kDead) && share_guards()) {
+      for (int n = 0; n < 2 && merge(passes); ++n) {}
+    }
+    if ((passes & kOptZeroPair) && (passes & kDead)) {
+      // Lowering also writes the result back to a bitcast register.
+      // Discard unused writes before checking for observable sign bits.
+      drop_dead();
+      simplify_zero_pairs();
+    }
     if ((passes & kDead) != 0) drop_dead();
+    if ((passes & kOptDynamicSmem) && (passes & kDead) && widen_smem()) drop_dead();
+    if (passes & kOptDefer) defer_values();
+    if ((passes & kOptLoopTables) && lift_loop_tables()) {
+      for (int n = 0; n < 2 && merge(passes); ++n) {}
+      if (passes & kDead) drop_dead();
+    }
   }
 };
 
-bool remap_signature(Module& m, std::span<const u32> ids, bool pixel) {
-  return !m.failed() && Optimiser{m}.remap(ids, pixel);
+bool remap_signature(Module& m, std::span<const u32> ids, bool pixel, std::span<const u8> masks) {
+  return !m.failed() && Optimiser{m}.remap(ids, pixel, masks);
 }
 
 void Module::optimise(u32 passes) {
