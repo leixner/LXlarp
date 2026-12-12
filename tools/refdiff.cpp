@@ -23,6 +23,7 @@
 #include <map>
 #include <set>
 #include "larp/gpu/formats.h"
+#include "larp/gpu/host_device.h"
 #include "larp/gpu/primitive.h"
 #include "larp/gpu/sampler.h"
 #include "larp/core/hash.h"
@@ -2094,7 +2095,60 @@ int gpu_present_run(int argc, char** argv);
 // tools/refdiff_lower.cpp: `refdiff translate`, `emit lower|io|analyses`, `translate-cache`; -1 where the mode is not one of its.
 int lower_run(int argc, char** argv);
 
+namespace {
+
+// The English texts Windows gives the codes the GPU goldens show (FormatMessageW, en-US), for a Windows without
+// the English language pack, where it has none to give. A code missing here prints no text, so the golden that
+// shows it fails: add it here with Windows' own English words.
+std::string english_system_message(i32 code) {
+  switch (static_cast<u32>(code)) {
+    case 0x0000'0000u: return "The operation completed successfully.";
+    case 0x087A'0001u: return "The Present operation was invisible to the user.";
+    case 0x1000'0001u: return "STATUS_WAIT_1";
+    case 0x8000'4002u: return "No such interface supported";
+    case 0x8000'4005u: return "Unspecified error";
+    case 0x8007'000Eu: return "Not enough memory resources are available to complete this operation.";
+    case 0x8007'0057u: return "The parameter is incorrect.";
+    case 0x887A'0001u:
+      return "The application made a call that is invalid. Either the parameters of the call or the state of some "
+             "object was incorrect.\r\n"
+             "Enable the D3D debug layer in order to see details via debug messages.";
+    case 0x887A'0002u:
+      return "The object was not found. If calling IDXGIFactory::EnumAdaptes, there is no adapter with the specified "
+             "ordinal.";
+    case 0x887A'0004u: return "The specified device interface or feature level is not supported on this system.";
+    case 0x887A'0005u:
+      return "The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate "
+             "action.";
+    case 0x887A'0006u:
+      return "The GPU will not respond to more commands, most likely because of an invalid command passed by the "
+             "calling application.";
+    case 0x887A'0007u:
+      return "The GPU will not respond to more commands, most likely because some other application submitted "
+             "invalid commands.\r\n"
+             "The calling application should re-create the device and continue.";
+    case 0x887A'0022u: return "A resource is not available at the time of the call, but may become available later.";
+    case 0xD000'0022u:
+      return "{Access Denied}\r\n"
+             "A process has requested access to an object, but has not been granted those access rights.";
+    default: return {};
+  }
+}
+
+// The goldens hold Windows' error texts in US English: ask Windows for those whatever the display language.
+// LARP_REFDIFF_MESSAGE_LANG (a LANGID, e.g. 0x007F) asks for another instead, so that a test can stand in for a
+// Windows without English texts: one whose language is not installed falls back to english_system_message.
+void use_english_system_messages() {
+  u16 langid = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+  if (const char* forced = std::getenv("LARP_REFDIFF_MESSAGE_LANG"); forced != nullptr && *forced != '\0')
+    langid = static_cast<u16>(std::strtoul(forced, nullptr, 0));
+  gpu::host::set_system_message_language(langid, english_system_message);
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
+  use_english_system_messages();
   if (const int lower = lower_run(argc, argv); lower >= 0) return lower;
   if (argc >= 3 && std::strcmp(argv[1], "emit") == 0) return emit_run(argc, argv);
   if (argc >= 3 && std::strcmp(argv[1], "resource") == 0)

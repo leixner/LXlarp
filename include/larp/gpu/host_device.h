@@ -46,6 +46,11 @@ struct WinError {
 [[nodiscard]] std::string hresult_text(i32 code);
 // HRESULT::message: the system's text for the code (ntdll's for one with bit 28 set), trimmed; empty if none.
 [[nodiscard]] std::string system_message(i32 code);
+// The language system_message asks Windows for. 0, the default, lets Windows choose: the player's own language,
+// as the Rust's HRESULT::message does. The refdiff sets US English, the language its goldens were recorded in, so
+// that they hold on any display language. Where Windows has no text in that language (a non-English install
+// without the English language pack), `missing` is asked for the code instead, if it is set.
+void set_system_message_language(u16 langid, std::string (*missing)(i32) = nullptr) noexcept;
 // Error's Display: "message (0x........)", or the code alone where the message is empty.
 [[nodiscard]] std::string error_text(const WinError& e);
 // String::from_utf16_lossy of `wide` with strings::wide_trim_end's trim (space and \t..\r).

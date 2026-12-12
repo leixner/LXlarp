@@ -20,6 +20,7 @@
 #include "shell.h"
 #include "test_util.h"
 #include "ui.h"
+#include "zh_cn.h"
 
 using namespace larp::launcher;
 
@@ -506,6 +507,49 @@ TEST(launcher_page_actions_write_the_files_and_keep_their_comments) {
     ++beside;
   }
   CHECK(beside == 2);  // LarpNeo and the game's folder
+}
+
+TEST(launcher_chinese_standalone_pages_preserve_brand_and_external_text) {
+  const test::Folder folder("zh-standalone");
+  const Path root = folder.path() / L"LXlarp";
+  test::put(root / L"BUILD.txt", "Build: lxlarp-0.2.0 (Windows NVIDIA)\r\n");
+  test::put(root / L"bin" / L"standalone.txt", "standalone\r\n");
+  App app(root, {});
+  app.load();
+  REQUIRE(app.s.title.has_value());
+  auto page = [&](Page which) {
+    app.s.page = which;
+    ui::View view = app.view();
+    zh_cn::view(view);
+    return view;
+  };
+  auto has = [](const ui::View& view, std::wstring_view part) {
+    return std::any_of(view.items.begin(), view.items.end(), [&](const ui::Item& item) {
+      return item.text.find(part) != std::wstring::npos;
+    });
+  };
+  const ui::View play = page(Page::Play);
+  CHECK(play.brand == L"LXlarp++");
+  CHECK(has(play, L"请将启动器放入 LXlarp 目录"));
+  CHECK(has(play, L"点击“启动”或运行脚本均可"));
+
+  app.s.can_nv = true;
+  CHECK(has(page(Page::Tools), L"尚未查询"));
+  app.s.nv = Busy::Yes;
+  CHECK(has(page(Page::Tools), L"正在查询 larp.exe"));
+  app.s.nv = Busy::Done;
+  app.s.nv_text = "Settings\nPlay";
+  CHECK(has(page(Page::Tools), L"Settings\nPlay"));
+
+  app.s.check = Busy::Done;
+  app.s.newest.emplace();
+  app.s.newest->tag = "lxlarp-0.2.0";
+  app.s.newest->notes = "Play\nSettings";
+  const ui::View updates = page(Page::Updates);
+  CHECK(has(updates, L"检查更新"));
+  CHECK(has(updates, L"已是最新版本"));
+  CHECK(has(updates, L"仅发送“LXlarp-Launcher”"));
+  CHECK(has(updates, L"Play\nSettings"));
 }
 
 TEST(launcher_pages_lay_out_inside_the_window_and_the_keyboard_reaches_every_control) {
