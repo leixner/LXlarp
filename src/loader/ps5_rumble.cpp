@@ -83,14 +83,14 @@ void install(uptr base, usize size, bool active_now) noexcept {
   auto* at = reinterpret_cast<uptr*>(base + SLOT);
   if (*at != base + SINGLE) {
     LARP_LOG(Warn, "loader.ps5_rumble",
-             "not installed, the table entry is not the expected emitter (another build?)");
+             "PS5 rumble curve: not installed, the table entry is not the expected emitter (another build?)");
     return;
   }
   g_base.store(base, std::memory_order_relaxed);
   g_active.store(active_now, std::memory_order_relaxed);
   DWORD old_prot = 0;
   if (!VirtualProtect(at, sizeof(uptr), PAGE_READWRITE, &old_prot)) {
-    LARP_LOG(Warn, "loader.ps5_rumble", "not installed, the table would not become writable");
+    LARP_LOG(Warn, "loader.ps5_rumble", "PS5 rumble curve: not installed, the table would not become writable");
     return;
   }
   *at = reinterpret_cast<uptr>(&single_emitter);
@@ -99,10 +99,10 @@ void install(uptr base, usize size, bool active_now) noexcept {
 
   if (active_now) {
     LARP_LOG(Info, "loader.ps5_rumble",
-             "single-strength rumble is split between the motors as on the PS5");
+             "PS5 rumble curve: single-strength rumble is split between the motors as on the PS5");
   } else {
     LARP_LOG(Debug, "loader.ps5_rumble",
-             "hook placed in standby until a PlayStation pad connects");
+             "PS5 rumble curve: hook placed in standby until a PlayStation pad connects");
   }
 }
 #endif
