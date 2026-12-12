@@ -23,12 +23,25 @@ bool opted_in() noexcept {
   return asked;
 }
 
+bool async_signal_opted_in() noexcept {
+  static const bool asked = [] {
+    char value[8]{};
+    const DWORD n = GetEnvironmentVariableA("LARP_ASYNC_SIGNAL", value, sizeof value);
+    if (n == 0 || n >= sizeof value) return false;
+    return std::string_view(value, n) == "1" || std::string_view(value, n) == "on" ||
+           std::string_view(value, n) == "true";
+  }();
+  return asked;
+}
+
 std::atomic<detail::Line*> g_line{nullptr};
 std::atomic<u64> g_count{0};
+std::atomic<u64> g_signal_count{0};
 
 }  // namespace
 
 bool enabled() noexcept { return opted_in(); }
+bool async_signal_enabled() noexcept { return opted_in() && async_signal_opted_in(); }
 
 bool ready() noexcept {
   static auto* const worker = []() noexcept -> detail::Line* {
@@ -54,7 +67,15 @@ void push(std::function<void()> work) {
   g_count.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool try_push_signal(std::function<void()> work) {
+  detail::Line* const line = g_line.load(std::memory_order_acquire);
+  if (line == nullptr || !line->try_push(std::move(work))) return false;
+  g_signal_count.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
 u64 take_count() noexcept { return g_count.exchange(0, std::memory_order_relaxed); }
+u64 take_signal_count() noexcept { return g_signal_count.exchange(0, std::memory_order_relaxed); }
 
 namespace detail {
 
@@ -76,6 +97,16 @@ void Line::push(std::function<void()> work) {
   ++pushed_;
   lock.unlock();
   given_.notify_one();
+}
+
+bool Line::try_push(std::function<void()> work) {
+  std::unique_lock lock(mutex_);
+  if (queue_.size() >= capacity_) return false;
+  queue_.push_back(std::move(work));
+  ++pushed_;
+  lock.unlock();
+  given_.notify_one();
+  return true;
 }
 
 void Line::drain() {
@@ -112,6 +143,7 @@ void Line::run() {
                "an asynchronous queue submission failed with an exception");
       std::terminate();
     }
+    work = {};  // Drop retained fences and lists before publishing completion.
     {
       std::lock_guard lock(mutex_);
       ++done_;

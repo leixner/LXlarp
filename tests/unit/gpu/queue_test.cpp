@@ -44,6 +44,10 @@ ob::This make_queue(u32 kind) {
   return q;
 }
 u32 let_go(ob::This o) { return at<Release>(o, 2)(o); }
+u32 refs(ob::This o) {
+  ob::add_ref(o);
+  return let_go(o);
+}
 
 // What the stand-in host and lists were asked, in order (the watcher's
 // thread asks too).
@@ -285,7 +289,7 @@ TEST(gpu_queue_waits_for_fences) {
   fe::set_fence_hooks({});
 }
 
-TEST(gpu_queue_async_graphics_drains_before_signal) {
+TEST(gpu_queue_async_graphics_orders_signal_after_batch) {
   gpu::device::detail::reset_newer();
   qu::install();
   const auto saved = qu::queue_hooks();
@@ -301,7 +305,10 @@ TEST(gpu_queue_async_graphics_drains_before_signal) {
   at<Execute>(q, 10)(q, 1, lists);
   a.name = 'Z';  // The worker must only use its detached copy.
   CHECK(at<Signal>(q, 14)(q, fence, 8) == ob::kOk);
+  gpu::submit_ahead::drain();
   const auto log = take_log();
+  CHECK(refs(fence) == 1);
+  CHECK(gpu::submit_ahead::take_signal_count() == (gpu::submit_ahead::async_signal_enabled() ? 1u : 0u));
   if (gpu::submit_ahead::enabled()) {
     CHECK(logged(log, {"submitted A", "late A kind 0 after 0,0", "late signal 8"}));
   } else {
@@ -625,10 +632,6 @@ qu::QueueHooks pix_host_hooks() {
 using Marker = void (*)(ob::This, u32, const void*, u32);
 void marker(ob::This q, usize slot, const char* name) {
   at<Marker>(q, slot)(q, 0, name, static_cast<u32>(std::strlen(name)));
-}
-u32 refs(ob::This o) {
-  ob::add_ref(o);
-  return let_go(o);
 }
 }  // namespace
 

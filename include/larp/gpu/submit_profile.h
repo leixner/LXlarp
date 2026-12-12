@@ -29,6 +29,28 @@ bool enabled() noexcept;
 void publish(const Times& ns) noexcept;
 void report(f64 frames);
 
+// These detail the existing TextureSend total, including the open writes before SmallSend.
+enum class TexturePhase : usize { Mips, Take, Upload, Mirrors, Due, Linger, OpenWrites, Count };
+void add_texture_time(TexturePhase phase, u64 ns) noexcept;
+
+class TextureTimer {
+ public:
+  TextureTimer() noexcept : active_(enabled()) { reset(); }
+  void reset() noexcept {
+    if (active_) last_ = Clock::now();
+  }
+  void finish(TexturePhase phase) noexcept {
+    if (!active_) return;
+    const auto now = Clock::now();
+    add_texture_time(phase, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count()));
+    last_ = now;
+  }
+ private:
+  using Clock = std::chrono::steady_clock;
+  bool active_;
+  Clock::time_point last_;
+};
+
 class Timer {
  public:
   Timer() noexcept : active_(enabled()) {

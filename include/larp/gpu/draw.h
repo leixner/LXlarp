@@ -678,12 +678,16 @@ struct PairHash {
   }
 };
 struct Picks {
+  static constexpr u64 kWatchBucketBytes = 1u << 20;
+  static constexpr u64 kWatchBucketLimit = 4;
   u64 passes = 0;
   u64 seq = 0;
   u64 ended = 0;
   std::unordered_map<u32, Picked> slots;
   std::set<std::pair<u32, u32>> by_entry;
   std::unordered_map<std::pair<u64, u64>, std::set<u32>, PairHash> by_watch;
+  std::unordered_map<u64, std::set<std::pair<u64, u64>>> watch_buckets;
+  std::set<std::pair<u64, u64>> broad_watches;
   std::unordered_map<usize, Span> spans;
   u32 views = 0;
   std::shared_ptr<const std::vector<std::tuple<ShadowRef, u64, u64>>> published =
@@ -693,6 +697,7 @@ struct Picks {
   std::optional<Picked> take(u32 slot);
   void put(u32 slot, Picked picked);
   void update(u32 slot, std::optional<Picked> picked);
+  [[nodiscard]] std::vector<u32> slots_meeting(std::span<const std::pair<u64, u64>> ranges) const;
   template <class Less>
   [[nodiscard]] std::shared_ptr<const std::vector<std::tuple<ShadowRef, u64, u64>>> published_spans(Less less) {
     if (spans_dirty) {

@@ -469,6 +469,20 @@ Hresult signal(This self, This target, u64 value) {
   if (target == nullptr) return object::kInvalidArg;
   LARP_ZONE("the title's queue Signal");
   const Timed timed(Call::Signal);
+  if (self && submit_ahead::async_signal_enabled() && queue_of(self).kind == 0 && host_late() &&
+      submit_ahead::ready()) {
+    Queue& that = queue_of(self);
+    auto retained = std::make_shared<fence::FenceRef>(fence::FenceRef::retain(target));
+    // Publish under the queue lock so the signal cannot overtake held work.
+    // Keep a reference outside the lock even if the bounded FIFO is full.
+    std::lock_guard held(that.mu);
+    if (submit_ahead::detail::signal_eligible(that.kind, that.held.empty(), true, true) &&
+        submit_ahead::try_push_signal([retained, value] {
+          This live = retained->as_this();
+          if (const auto f = hooks().framewaits_signalled) f(reinterpret_cast<uptr>(live), value);
+          if (!host_late_signal(live, value)) (void)fence::signal(live, value);
+        })) return object::kOk;
+  }
   submit_ahead::drain();
   if (const auto f = hooks().framewaits_signalled) f(reinterpret_cast<uptr>(target), value);
   // A queue that waits signals after what it holds.

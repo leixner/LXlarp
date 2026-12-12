@@ -269,6 +269,30 @@ TEST(gpu_host_texsends_mips_one_list) {
   });
 }
 
+TEST(gpu_host_texsends_mips_index_preserves_first_use) {
+  g_no_list = false;
+  with_stand_ins([](ho::Host& host) {
+    std::vector<std::string> names(24);
+    std::vector<FakeHosted> textures(24);
+    std::string expected = "barriers L1";
+    for (usize i = 0; i < textures.size(); ++i) {
+      names[i] = std::format("M{}", i);
+      textures[i] = FakeHosted{&names[i], false, 0xc0};
+      expected += " " + names[i] + ":400>c0";
+    }
+    for (usize i = 0; i < 48; ++i) {
+      mips::Op shows;
+      shows.kind = mips::Op::Kind::Shows;
+      shows.handle = i + 1;
+      shows.into = hosted(textures[i % textures.size()]);
+      g_ops.push_back(std::move(shows));
+    }
+    ho::mips_send(host, 7);
+    CK(g_said.size() > 2 && g_said[1] == expected && g_said[2] == "execute G L1");
+    for (const auto& texture : textures) CK(texture.ready);
+  });
+}
+
 TEST(gpu_host_texsends_drain_and_linger) {
   g_no_list = false;
   g_h1.ready = true;

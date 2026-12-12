@@ -26,6 +26,9 @@ namespace larp::gpu::submit_profile {
 namespace {
 std::array<std::atomic<u64>, kStages> totals{};
 std::atomic<u64> count{0};
+constexpr std::array texture_names{"mips", "take", "upload", "mirrors", "due", "linger", "open_writes"};
+static_assert(texture_names.size() == static_cast<usize>(TexturePhase::Count));
+std::array<std::atomic<u64>, texture_names.size()> texture_times{};
 constexpr auto relaxed = std::memory_order_relaxed;
 }  // namespace
 
@@ -35,6 +38,10 @@ bool enabled() noexcept {
     return GetEnvironmentVariableA("LARP_SUBMIT_TIMES", value, sizeof value) == 1 && value[0] == '1';
   }();
   return active;
+}
+
+void add_texture_time(TexturePhase phase, u64 ns) noexcept {
+  texture_times[static_cast<usize>(phase)].fetch_add(ns, relaxed);
 }
 
 void publish(const Times& ns) noexcept {
@@ -49,6 +56,9 @@ void report(f64 frames) {
   if (submit_ahead::enabled())
     log_text(Level::Info, "larp_gpu::submit_ahead",
              std::format("async graphics batches/frame {:.2f}", static_cast<f64>(submit_ahead::take_count()) / frames));
+  if (submit_ahead::async_signal_enabled())
+    log_text(Level::Info, "larp_gpu::submit_ahead",
+             std::format("async graphics signals/frame {:.2f}", static_cast<f64>(submit_ahead::take_signal_count()) / frames));
   std::string stages;
   f64 total = 0;
   for (usize i = 0; i < kStages; ++i) {
@@ -59,6 +69,10 @@ void report(f64 frames) {
   log_text(Level::Info, "larp_gpu::host",
            std::format("submit CPU over {:.0f} frames, {:.2f} calls/frame, {:.3f} ms/frame including waits "
                        "(threads summed){}", frames, static_cast<f64>(submissions) / frames, total, stages));
+  std::string detail = "texture CPU ms/frame";
+  for (usize i = 0; i < texture_names.size(); ++i)
+    detail += std::format(" {}={:.3f}", texture_names[i], texture_times[i].exchange(0, relaxed) / 1e6 / frames);
+  log_text(Level::Info, "larp_gpu::host", detail);
 }
 }  // namespace larp::gpu::submit_profile
 
@@ -444,6 +458,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // events wrote.
   timer.to(Place::TextureSend);
   k.texture_send(host, number);
+  submit_profile::TextureTimer open_writes;
   // A buffer object a list used under an open write lock: the title wrote the bytes the list reads before it
   // recorded the use, and the close that would send them up has not come or comes later. Its bytes as they are now go
   // up ahead of this submission, as the console's GPU reads them when the list runs; each object once a submission
@@ -458,6 +473,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
     }
   }
   // Taken buffers' and buffer objects' bytes: up ahead of everything.
+  open_writes.finish(submit_profile::TexturePhase::OpenWrites);
   timer.to(Place::SmallSend);
   if (k.opt_copy_batch()) {
     k.small_and_heap_send(host, number);
