@@ -141,7 +141,9 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
       if (!buffer && h.pool_refused) h.pool_refused();
     }
   }
-  const bool taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  const bool probe_direct = !buffer && !window && h.mapped_owned;
+  const auto is_taken = [&] { return !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len)); };
+  const bool taken = probe_direct && is_taken();
   std::shared_ptr<void> readback;
   if (taken && h.readback_of) readback = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
   u8* direct = nullptr;
@@ -176,7 +178,7 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   s->window = window;
   s->owned_memory = true;
   s->slab = std::move(slab);
-  s->taken = taken;
+  s->taken = probe_direct ? taken : is_taken();
   s->direct_upload = direct;
   auto& c = counters();
   c.owned_live[0].fetch_add(1, kRelaxed);
@@ -185,6 +187,7 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   if (s->taken) {
     c.taken_live[0].fetch_add(1, kRelaxed);
     c.taken_live[1].fetch_add(size, kRelaxed);
+    if (!probe_direct && h.readback_of) readback = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
     s->readback_object = std::move(readback);
     s->readback = s->readback_object != nullptr;
   }

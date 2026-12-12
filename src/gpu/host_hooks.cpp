@@ -93,12 +93,9 @@ void fill_buffer_hooks() {
     if (h == nullptr) return {};
     return made_of(h->card_mapped_buffer_as(hostmem::Pool::Copies, size, true));
   };
+  char direct[2]{};
+  const bool use_direct = GetEnvironmentVariableA("LARP_FED_DIRECT", direct, sizeof direct) == 1 && direct[0] == '1';
   lookup.mapped_owned = [](u64 size) -> shadow::Made {
-    static const bool direct = [] {
-      char value[2]{};
-      return GetEnvironmentVariableA("LARP_FED_DIRECT", value, sizeof value) == 1 && value[0] == '1';
-    }();
-    if (!direct) return {};
     Host* h = host();
     if (!h) return {};
     auto made = made_of(h->card_mapped_buffer_as(hostmem::Pool::Copies, size, true));
@@ -110,6 +107,7 @@ void fill_buffer_hooks() {
     }
     return made;
   };
+  if (!use_direct) lookup.mapped_owned = nullptr;
   lookup.host_present = [] { return host() != nullptr; };
   lookup.name = name_buffer;
   lookup.gpu_address = [](const HostRef& buffer) { return buffer_calls().gpu_address(resource_of(buffer)); };
