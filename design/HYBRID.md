@@ -193,7 +193,8 @@ needed to reach the world):
 - `larp_core::i18n::initialize` (the layer's status texts are English
   without it).
 - `hud_layout::virtual_hud` and its sizes (`LARP_EXPERIMENTAL_VIRTUAL_HUD=1`): the virtual HUD of
-  hud_virtual.rs is not ported, so the legacy UI plane of a native ultrawide output stays 3840x2160 and the
+  hud_virtual.rs is ported in the C++ program (`apps/larp/hud_virtual.cpp`, experimental) but reaches the
+  Rust layer through no export, so with the Rust layer the legacy UI plane of a native ultrawide output stays 3840x2160 and the
   map's hover hook of mapmouse.rs is not placed.
 
 (No longer here: the pipelines folder, which `start::pipelines_dir` chooses as run.rs does,
@@ -512,17 +513,17 @@ place where it stops short is a comment there. Together:
 
 | The release | Here |
 |---|---|
-| The movie skipper (`larp-hle` `modules/bink.rs`, `LARP_SKIP_BINK`, `LARP_SKIP_INTRO`) | not ported: the title's movie imports are bound as they are |
+| The movie skipper (`larp-hle` `modules/bink.rs`, `LARP_SKIP_BINK`, `LARP_SKIP_INTRO`) | ported (`src/hle/modules/bink.cpp`) |
 | The driver's shader heap (`apps/larp` `nvprofile.rs`, `advisor.rs`; `larp nv-profile`) | `larp nv-profile` is ported (apps/larp/nvprofile.cpp); `larp run` reads the heap at its start (read only), logs it and gives the advisor's two lines; not ported: the advisor's memory-speed check, the menu's heap row |
 | `larp zip-logs` | ported (apps/larp/ziplogs.cpp): streamed, entries dated 1980-01-01 |
 | The trainer's menu | not ported |
 | Mods and the mod alias (`mods.rs`, `host_name.rs`) | ported whole (`apps/larp/mods.h`, `host_name.h`): the `.dll` / `.asi` files of the mods folders, a `winmm.dll` proxy beside the program (delay-loaded, `cmake/Mods.cmake`), an external MFG Unlocker with Streamline picked for it (the layer's `mfg` and `slfg` through `larp/ffi/gpu_rust_mods.h`), `LARP_HOST_NAME`, at main.rs's places in `main.cpp`. Neo's own: the third folder is `%LOCALAPPDATA%\larp-neo\mods` (the release's `larp` is never read), and the plugin hosts whose `.asi` files are left to them are read at configure time from the `ASI_HOSTS` line of the Rust source the flavor builds (none in the AMD line). The switches (`LARP_NO_MODS`, `LARP_HOST_NAME`, `LARP_MFG_UNLOCKER_DLL`) are lines of `neo-switches.txt` under the launchers. Not run with a mod in game yet |
-| The settings menu over the game (`settings/menu.rs`, F10) | not ported. Its file is read: `start::menu_choices` sets each start variable the environment leaves from the menu's choice (`controls` to `LARP_CONTROLS`, `prompts` to `LARP_PROMPTS`, the pad, panel and display rows) and the budgets the command line leaves, before the title starts |
-| Languages (`larp_core::i18n`, `--lang`) | `--lang` is taken; the texts are English |
-| The virtual HUD (`hud_virtual.rs`) and the staged legacy size of a native ultrawide output | not ported: the native output is hooked and told to the layer, the legacy UI plane stays 3840x2160 |
-| The spatial audio initializer's detour (`larp-hle` `spatial_fallback.rs`) | not ported: the install says so |
-| Seat and weapon reads (`larp-hle` `vehicle.rs`): keyboard driving, the vehicle camera's auto-center | `hle/vehicle.h` answers "on foot"; the `controls.ini` keys that need it are read and named as without effect |
-| PlayStation pads (`modules/gameinput/playstation.rs`, `haptics.rs`), their button symbols (`prompts/playstation.rs`) | not ported: pads are XInput's and SDL's; where `LARP_PROMPTS` picks the PlayStation style the title's own pictures stay and the run says so |
+| The settings menu over the game (`settings/menu.rs`, F10) | ported (`include/larp/hle/settings_menu.h`, `apps/larp/menu_host.cpp`): the classic text panel on F10. Not ported, and said in the panel: the new look (`settings/look.rs`) and the settings export and import (`settings/share.rs`) |
+| Languages (`larp_core::i18n`, `--lang`) | ported (LXlarp++ #55): 11 bundled catalogues chosen by `--lang`, `LARP_LANGUAGE` or the system's languages, English as the fallback; the settings menu's own texts are English |
+| The virtual HUD (`hud_virtual.rs`) and the staged legacy size of a native ultrawide output | ported, experimental (`apps/larp/hud_virtual.cpp`, LXlarp++ #66): the verified retail executable only, when a virtual size is selected; otherwise the legacy UI plane stays 3840x2160 |
+| The spatial audio initializer's detour (`larp-hle` `spatial_fallback.rs`) | ported (`src/hle/spatial_fallback_win.cpp`) |
+| Seat and weapon reads (`larp-hle` `vehicle.rs`): keyboard driving, the vehicle camera's auto-center | ported (`src/hle/vehicle_win.cpp`): opt-in (`keyboard_driving`, `LARP_KEYBOARD_DRIVING=1`), build 1.0.2.1 only |
+| PlayStation pads (`modules/gameinput/playstation.rs`, `haptics.rs`), their button symbols (`prompts/playstation.rs`) | the pads' HID reports are ported (`src/hle/modules/gameinput/playstation.cpp`); DualSense haptics are ported (`gameinput/haptics_win.cpp`, LXlarp++ #61) but nothing calls them at run time yet; where `LARP_PROMPTS` picks the PlayStation style the title's own pictures stay and the run says so |
 | Keyboard key caps for the button prompts (`LARP_PROMPTS`, `prompts.rs`) | ported and placed by `larp run` (`apps/larp/prompts.cpp`): `auto` picks key caps when mouse and keyboard is asked for or no pad is connected |
 | The frame capture's PNG compression (`larp-gpu` `capture.rs`, `LARP_CAPTURE`: zlib-rs at level 3) | the C++ capture (`gpu/capture.h`, gpu-mods-d-5) writes the picture's zlib stream in stored (uncompressed) deflate blocks: the PNGs are valid and larger. The level-3 encoder (gpu-mods-d-6) comes after the switch-on |
 
