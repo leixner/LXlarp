@@ -235,6 +235,8 @@ struct Stored {
   bool second_chance = false;
   u8 hits = 0;
   bool protected_once = false;
+  bool grace_used = false;
+  u64 grace_until = 0;
   u64 since = 0;
   u64 bytes = 0;
 };
@@ -296,6 +298,7 @@ bool keep_fine() {
   return on;
 }
 struct Store {
+  u64 grace_skips = 0, grace_hits = 0;
   u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   std::map<Name, Stored> by_name;
   // The kept side, least recently kept first: by when, the name.
@@ -323,6 +326,9 @@ struct Store {
     if (s.hosted->unmade()) return nullptr;
     if (s.users == 0) {
       ++reuses;
+      if (s.grace_used && frame::current() <= s.grace_until) ++grace_hits;
+      s.grace_until = 0;
+      s.grace_used = false;
       if (s.hits < 2) ++s.hits;
       hot_hits += s.protected_once;
       s.protected_once = false;
@@ -347,13 +353,13 @@ struct Store {
       kept_bytes = kept_bytes > it->second.bytes ? kept_bytes - it->second.bytes : 0;
       sync_kept();
     }
-    by_name[name] = Stored{hosted, key, 1, false, 0, false, 0, 0};
+    by_name[name] = Stored{hosted, key, 1};
     return true;
   }
 
   // One user of `name`'s texture `hosted` lets it go. With none left it is
   // kept, if the host made it; else it leaves the store.
-  void release(const Name& name, const std::shared_ptr<Hosted>& hosted) {
+  void release(const Name& name, const std::shared_ptr<Hosted>& hosted, bool demoted = false) {
     const auto it = by_name.find(name);
     if (it == by_name.end() || it->second.hosted != hosted) return;
     Stored& s = it->second;
@@ -366,6 +372,11 @@ struct Store {
     }
     tick += 1;
     s.since = tick;
+    static const bool grace = [] {
+      const auto* v = std::getenv("LARP_MIP_HYSTERESIS");
+      return v && std::strcmp(v, "1") == 0;
+    }();
+    s.grace_until = grace && demoted ? frame::current() + 8 : 0;
     s.bytes = *bytes;
     kept[tick] = name;
     kept_bytes += *bytes;
@@ -419,6 +430,23 @@ struct Store {
     // A reused fine mip can skip one ordinary eviction. Never defer a
     // pressure eviction, a zero budget, or the only possible victim.
     while (limit == 0 || kept_bytes > limit) {
+      // Skip one victim in place. Never move a grace entry to the back
+      // of the queue, or change pressure trims or the cache byte cap.
+      if (limit && kept.size() > 1) {
+        auto oldest = by_name.find(kept.begin()->second);
+        if (oldest != by_name.end() && oldest->second.grace_until && !oldest->second.protected_once) {
+          const auto next = by_name.find(std::next(kept.begin())->second);
+          if (next != by_name.end() &&
+              mip_grace(oldest->second.grace_until, frame, oldest->first.first, oldest->second.bytes,
+                        next->second.hits, next->second.bytes, next->second.grace_until)) {
+            oldest->second.grace_used = true;
+            oldest->second.second_chance = false;
+            ++grace_skips;
+            if (!drop_oldest(frame, true)) break;
+            continue;
+          }
+        }
+      }
       if (limit && kept.size() > 1 && (keep_fine() || keep_hot() || keep_recent())) {
         auto it = by_name.find(kept.begin()->second);
         bool protect = false;
@@ -446,10 +474,11 @@ struct Store {
 
   // The least recently kept texture leaves the store: its bytes, none with
   // nothing kept.
-  std::optional<u64> drop_oldest(u64 frame) {
-    if (kept.empty()) return std::nullopt;
-    const Name name = kept.begin()->second;
-    kept.erase(kept.begin());
+  std::optional<u64> drop_oldest(u64 frame, bool skip_first = false) {
+    if (kept.size() <= static_cast<usize>(skip_first)) return std::nullopt;
+    const auto victim = skip_first ? std::next(kept.begin()) : kept.begin();
+    const Name name = victim->second;
+    kept.erase(victim);
     sync_kept();
     const auto it = by_name.find(name);
     if (it == by_name.end()) return std::nullopt;
@@ -478,6 +507,7 @@ struct TextureTrace {
   u32 width = 0, height = 0, coarsest = 0, finest = 0, last = 0;
   u32 shown = ~u32{0}, view = ~u32{0};
   u32 requests = 0, hits = 0, views = 0;
+  u32 changes = 0, live = 0;
   bool dirty = false;
 };
 using TextureSamples = std::array<TextureTrace, 128>;
@@ -488,7 +518,35 @@ bool identity_trace() {
   }();
   return enabled;
 }
+// Fixed watch list independent of the rotating coarse texture sample.
+// A texture can occur on multiple handles. The levels below are the most
+// recent observations for this content, never a screen-space identification.
+struct WatchList {
+  std::array<TextureTrace, 32> rows{};
+  usize count = 0;
+  WatchList() {
+    const char* text = std::getenv("LARP_MIP_WATCH");
+    if (!text) return;
+    std::string_view ids(text);
+    while (!ids.empty() && count < rows.size()) {
+      const auto end = ids.find(',');
+      if (auto id = watch_id(ids.substr(0, end))) rows[count++].id = *id;
+      if (end == std::string_view::npos) break;
+      ids.remove_prefix(end + 1);
+    }
+    std::sort(rows.begin(), rows.begin() + count, [](const auto& a, const auto& b) {
+      return key(a.id) < key(b.id);
+    });
+  }
+  static u64 key(Content id) { return (u64{id.path} << 32) | id.index; }
+  TextureTrace* find(Content id) {
+    const auto end = rows.begin() + count;
+    auto it = std::lower_bound(rows.begin(), end, key(id), [](const auto& a, u64 b) { return key(a.id) < b; });
+    return it != end && it->id == id ? &*it : nullptr;
+  }
+};
 struct Mips {
+  WatchList watch;
   TextureSamples samples{};
   std::deque<InFlightMip> flights;
   u64 sample_index[2]{};
@@ -505,6 +563,14 @@ std::mutex g_mu;
 TextureTrace* texture_sample(Mips& m, const Range& range, u32 width = 0, u32 height = 0) {
   if (!identity_trace() || !range.content || range.cpu_read) return nullptr;
   const Content id = *range.content;
+  if (auto* tracked = m.watch.find(id)) {
+    if (width && !tracked->width) {
+      tracked->width = width;
+      tracked->height = height;
+      tracked->finest = tracked->coarsest = range.first;
+    }
+    return tracked;
+  }
   auto& t = m.samples[(id.path ^ (id.index * 2654435761u)) % m.samples.size()];
   if (t.width && t.id == id) return &t;
   if (range.first < 3 || !width || std::max(width, height) < 1024 || t.dirty) return nullptr;
@@ -539,6 +605,7 @@ struct MipStats {
   Latency paths[2]{};
   u64 turns = 0, rapid_finer = 0, rapid_coarser = 0, rapid_hits = 0, rapid_pending = 0;
   u64 replacements = 0, replacement_hits = 0, lost = 0;
+  u64 grace_skips = 0, grace_hits = 0;
   u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
   u64 queued = 0, incomplete = 0, slow = 0, pending_views = 0, unmatched_views = 0;
@@ -723,6 +790,7 @@ void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) 
     if (auto* sample = texture_sample(mips_locked(), r.range)) {
       sample->dirty = true;
       ++sample->requests;
+      sample->changes += c.id != 0 && first != r.target;
       sample->hits += found;
       sample->last = first;
       sample->coarsest = std::max(sample->coarsest, first);
@@ -787,6 +855,8 @@ u64 insert(Mips& m, Record&& rec) {
     return kHandle;
   }
   Slot& slot = m.slots[index];
+  if (rec.range.content && !rec.range.cpu_read)
+    if (auto* row = m.watch.find(*rec.range.content)) ++row->live;
   slot.record.emplace(std::move(rec));
   return handle_of(index, slot.generation);
 }
@@ -797,6 +867,12 @@ void free_handle(Mips& m, u64 handle) {
   const auto p = parts(handle);
   if (!p || p->first >= m.slots.size()) return;
   Slot& slot = m.slots[p->first];
+  if (slot.record && slot.record->range.content && !slot.record->range.cpu_read) {
+    if (auto* row = m.watch.find(*slot.record->range.content); row && row->live) {
+      --row->live;
+      row->dirty = true;
+    }
+  }
   slot.record.reset();
   slot.generation = static_cast<u16>(slot.generation + 1);
   if (slot.generation == 0) slot.generation = 1;
@@ -1011,7 +1087,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
     }
     exchange(handle, r, c.first, shape, hosted, {}, c.promotion);
     promotion_queued(c, true);
-    if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
+    if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted, c.first > r.shown->first);
     r.shown = Shown{c.first, shape, hosted};
     r.shown_name = c.name;
     r.shown_whole = true;
@@ -1080,7 +1156,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
   promotion_queued(c, whole);
   std::optional<Name> indexed;
   if (c.name && whole && store.enter(*c.name, r.key, hosted)) indexed = c.name;
-  if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
+  if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted, c.first > r.shown->first);
   r.shown = Shown{c.first, shape, hosted};
   r.shown_name = indexed;
   r.shown_whole = whole;
@@ -2137,16 +2213,37 @@ void given_up(u64 discarded, u64 reset_bytes, u64 refused) {
 
 u64 given_up_bytes() noexcept { return g_given_up.load(std::memory_order_relaxed); }
 
+void watch_marker() {
+  static const bool on = std::getenv("LARP_MIP_WATCH") != nullptr;
+  if (!on) return;
+  thread_local bool held = false;
+  DWORD pid = 0;
+  const auto hwnd = GetForegroundWindow();
+  const bool pressed = hwnd && GetWindowThreadProcessId(hwnd, &pid) && pid == GetCurrentProcessId() &&
+                       (GetAsyncKeyState(VK_F8) & 0x8000);
+  if (pressed && !held)
+    log_text(Level::Info, kModule, fmt("mip marker: frame=%llu", ull(frame::current())));
+  held = pressed;
+}
+
 void line(f64 /*frames*/) {
   if (mip_stats_on()) {
     MipStats s;
     TextureSamples samples;
+    std::array<TextureTrace, 32> watched{};
+    usize reported = 0;
     usize changed = 0;
     {
       const std::unique_lock lock(g_mu, std::try_to_lock);
       if (lock.owns_lock()) {
         s = g_stats;
         if (identity_trace()) {
+          auto& watch = mips_locked().watch;
+          for (usize i = 0; i < watch.count; ++i) {
+            auto& row = watch.rows[i];
+            if (row.dirty || row.live) watched[reported++] = row;
+            row.dirty = false;
+          }
           for (auto& sample : mips_locked().samples) {
             if (!sample.dirty) continue;
             samples[changed++] = sample;
@@ -2158,9 +2255,18 @@ void line(f64 /*frames*/) {
         s.evictions = std::exchange(store.evictions, 0);
         s.fine_evictions = std::exchange(store.fine_evictions, 0);
         s.reuses = std::exchange(store.reuses, 0);
+        s.grace_skips = std::exchange(store.grace_skips, 0);
+        s.grace_hits = std::exchange(store.grace_hits, 0);
         s.hot_hits = std::exchange(store.hot_hits, 0);
         g_stats = {};
       }
+    }
+    for (usize i = 0; i < reported; ++i) {
+      const auto& t = watched[i];
+      log_text(Level::Info, kModule,
+               fmt("mip watch: %08x/%u %ux%u live=%u target=%u shown=%d view=%d finest=%u changes=%u hits=%u views=%u",
+                   t.id.path, t.id.index, t.width, t.height, t.live, t.last, static_cast<int>(t.shown),
+                   static_cast<int>(t.view), t.finest, t.changes, t.hits, t.views));
     }
     // Publish packed records outside g_mu. Levels are cumulative per
     // sampled identity, -1 means no exchange or view observed yet.
@@ -2177,6 +2283,8 @@ void line(f64 /*frames*/) {
         }
       }
     }
+    if (s.grace_skips || s.grace_hits)
+      log_text(Level::Info, kModule, fmt("mip grace: skipped=%llu reused=%llu", ull(s.grace_skips), ull(s.grace_hits)));
     if (s.finer || s.coarser)
       log_text(Level::Info, kModule,
                fmt("mip churn: turns=%llu rapid_finer=%llu rapid_coarser=%llu rapid_finer_cached=%llu rapid_pending=%llu",

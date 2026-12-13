@@ -106,6 +106,10 @@ void set_framewaits_hooks(const FramewaitsHooks& hooks) noexcept;
 void install() noexcept;
 
 namespace detail {
+// Bit zero covers the first 16 ms. The top bit includes everything past 1008 ms.
+constexpr u64 activity_bit(u64 ms) noexcept {
+  return u64{1} << (ms >= 1008 ? 63 : ms / 16);
+}
 // Submit threads can overlap. Clamp samples that arrived out of order.
 constexpr u64 submit_gap_us(u64 before, u64 at) noexcept {
   return before && at > before ? (at - before) / 1000 : 0;

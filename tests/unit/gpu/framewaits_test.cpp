@@ -25,6 +25,14 @@ void use_hooks(bool on) {
 void sleep_stub(u32 ms) { g_slept_ms += ms; }
 }  // namespace
 
+TEST(gpu_framewaits_activity_bins) {
+  CHECK(fw::detail::activity_bit(15) == 1);
+  CHECK(fw::detail::activity_bit(16) == 2);
+  CHECK(fw::detail::activity_bit(1007) == (u64{1} << 62));
+  CHECK(fw::detail::activity_bit(1008) == (u64{1} << 63));
+  CHECK(fw::detail::activity_bit(100000) == (u64{1} << 63));
+}
+
 TEST(gpu_framewaits_submit_gaps) {
   CHECK(fw::detail::submit_gap_us(0, 1000000000) == 0);
   CHECK(fw::detail::submit_gap_us(3000, 2000) == 0);

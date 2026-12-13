@@ -150,7 +150,24 @@ bool hitch_trace() {
 std::atomic<u64> g_submit_at{0}, g_gap_us{0}, g_fence_us{0}, g_sleep_us{0};
 std::array<std::atomic<u64>, kCalls> g_call_us{};
 
+std::atomic<u64> g_draw_mask{0}, g_execute_mask{0};
+u64 thread_cpu_us() {
+  FILETIME start{}, exit_time{}, kernel{}, user{};
+  if (!GetThreadTimes(GetCurrentThread(), &start, &exit_time, &kernel, &user)) return 0;
+  const auto ticks = [](FILETIME t) { return (u64{t.dwHighDateTime} << 32) | t.dwLowDateTime; };
+  return (ticks(kernel) + ticks(user)) / 10;
+}
+
 void present_interval(u64 before, u64 at) {
+  const auto draw_mask = g_draw_mask.exchange(0, kRelaxed);
+  const auto execute_mask = g_execute_mask.exchange(0, kRelaxed);
+  // CPU accounting is coarse on Windows. Do not mix samples across threads.
+  thread_local u64 previous_at = 0, previous_cpu = 0;
+  const u64 cpu = thread_cpu_us();
+  const bool valid = previous_at == before && previous_cpu && cpu >= previous_cpu;
+  const u64 busy = valid ? cpu - previous_cpu : 0;
+  previous_cpu = cpu;
+  previous_at = at;
   const u64 last = g_submit_at.exchange(at, kRelaxed);
   const u64 tail = detail::submit_gap_us(last, at);
   const u64 gap = std::max(tail, g_gap_us.exchange(0, kRelaxed));
@@ -160,6 +177,9 @@ void present_interval(u64 before, u64 at) {
   for (usize i = 0; i < kCalls; ++i) calls[i] = g_call_us[i].exchange(0, kRelaxed);
   const auto duration = detail::submit_gap_us(before, at);
   if (duration < 120000) return;
+  log_text(Level::Info, kModule,
+           std::format("submit activity: interval_us={} thread_cpu_us={} valid={} draw_mask={:x} execute_mask={:x}",
+                       duration, busy, valid, draw_mask, execute_mask));
   const auto peak = [&](Call call) { return calls[static_cast<usize>(call)]; };
   log_text(Level::Info, kModule,
            std::format("submit hitch: interval_us={} max_gap_us={} tail_us={} execute_us={} present_us={} "
@@ -261,6 +281,18 @@ void happened(Then what) {
   }
   const u64 present = g_present_at.load(kRelaxed);
   const u64 ms = (at > present ? at - present : 0) / 1'000'000;
+  if (hitch_trace()) {
+    // At most one shared update per thread per occupied draw/dispatch bin.
+    thread_local u64 last_present = 0, last_bit = 0;
+    const auto bit = detail::activity_bit(ms);
+    if (what == Then::Execute) {
+      g_execute_mask.fetch_or(bit, kRelaxed);
+    } else if (last_present != present || last_bit != bit) {
+      last_present = present;
+      last_bit = bit;
+      g_draw_mask.fetch_or(bit, kRelaxed);
+    }
+  }
   timeline().rows[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
 }
 

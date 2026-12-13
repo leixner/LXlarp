@@ -1210,6 +1210,7 @@ bool prefetch_ready() noexcept { return g_prefetch.load(std::memory_order_relaxe
 void present_probe(u64 compiling, u64 draws) {
   static const bool ahead = requested("LARP_MIP_PREFETCH");
   static const bool filter = requested("LARP_MIP_FILTER_SIZE");
+  static const bool hysteresis = requested("LARP_MIP_HYSTERESIS");
   static const bool trace = requested("LARP_STREAM_HITCH");
   if (!ahead && !trace) return;
   // Called once by the presentation meter. Never take the allocator lock.
@@ -1231,7 +1232,7 @@ void present_probe(u64 compiling, u64 draws) {
   thread_local Previous prev{now, total, pressure, used, draws, compiling, 0};
   const u64 delta = total >= prev.refused ? total - prev.refused : 0;
   const u64 blocked = pressure >= prev.pressure ? pressure - prev.pressure : 0;
-  const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, filter ? blocked : delta);
+  const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, filter ? blocked : delta, hysteresis);
   const bool ready = ahead && quiet == 8;
   const bool was_ready = prefetch_ready();
   g_prefetch.store(ready, std::memory_order_relaxed);

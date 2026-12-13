@@ -129,6 +129,14 @@ TEST(gpu_pager_size_policy_does_not_mask_real_pressure) {
   CHECK(pd::prefetch_frames(8, 133 * kMib, 100 * kMib, 64 * kMib, 0) == 0);
 }
 
+TEST(gpu_pager_prefetch_distinct_resume_margin) {
+  CHECK(pd::prefetch_frames(7, 117 * kMib, 100 * kMib, 64 * kMib, 0, true) == 0);
+  CHECK(pd::prefetch_frames(7, 116 * kMib, 100 * kMib, 64 * kMib, 0, true) == 8);
+  CHECK(pd::prefetch_frames(8, 132 * kMib, 100 * kMib, 64 * kMib, 0, true) == 8);
+  CHECK(pd::prefetch_frames(8, 133 * kMib, 100 * kMib, 64 * kMib, 0, true) == 0);
+  CHECK(pd::prefetch_frames(8, 100 * kMib, 100 * kMib, 64 * kMib, 1, true) == 0);
+}
+
 TEST(gpu_pager_prefetch_hysteresis) {
   constexpr u64 m = 1u << 20;
   CHECK(pd::prefetch_frames(6, 100*m, 100*m, 64*m, 0) == 7);

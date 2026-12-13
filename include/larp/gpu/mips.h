@@ -47,6 +47,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <charconv>
 #include <utility>
 #include <vector>
 
@@ -243,6 +244,7 @@ void given_up(u64 discarded, u64 reset, u64 refused);
 inline void remade(u64 /*n*/) noexcept {}
 // The periodic line: the premises found wrong, when their count changed.
 void line(f64 frames);
+void watch_marker();
 
 // Fills the mips entries of the resource and descriptor hook tables.
 void install();
@@ -288,6 +290,24 @@ inline constexpr usize kUnknown = 0, kStale = 1, kOtherDesc = 2, kOutside = 3, k
 // those it meets or touches: the bytes it adds to those covered, and whether
 // it meets bytes already landed.
 [[nodiscard]] std::pair<usize, bool> cover(std::map<usize, usize>& landed, usize from, usize to);
+inline std::optional<Content> watch_id(std::string_view value) noexcept {
+  if (value.size() < 10 || value[8] != '/') return std::nullopt;
+  Content id{};
+  const auto* p = value.data();
+  const auto a = std::from_chars(p, p + 8, id.path, 16);
+  const auto b = std::from_chars(p + 9, p + value.size(), id.index);
+  if (a.ec != std::errc{} || a.ptr != p + 8 || b.ec != std::errc{} || b.ptr != p + value.size()) return std::nullopt;
+  return id;
+}
+
+// A recently demoted mip may outlive a cold neighbour of at least its size.
+// Zero means no grace period, including ordinary handle destruction.
+constexpr bool mip_grace(u64 until, u64 frame, u32 first, u64 bytes, u32 next_hits, u64 next_bytes,
+                         u64 next_until) noexcept {
+  return until && frame <= until && first <= 2 && bytes && bytes <= (u64{1} << 20) &&
+         !next_hits && next_bytes >= bytes && (!next_until || next_until < frame);
+}
+
 // Track actual changes on one handle. Equal targets must not reset its clock.
 struct MipHistory {
   u64 changed_at = 0;

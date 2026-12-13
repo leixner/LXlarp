@@ -129,6 +129,7 @@ void meter_side(Side which, f64 frames) {
   switch (which) {
     case Side::OverlayFrame:
       pager::present_probe(static_cast<u64>(pipeline::making()), draw::drawn());
+      mips::watch_marker();
       overlay::perf::frame();
       break;
     case Side::CardzonesFrame:

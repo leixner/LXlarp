@@ -149,8 +149,10 @@ constexpr bool blocks_prefetch(bool initial, u64 bytes, u64 max_map, bool burst_
 }
 // Leave room for normal demand inside the pool and its guarded allowance.
 // Wait for eight quiet frames before resuming the earlier distance bands.
-constexpr u32 prefetch_frames(u32 quiet, u64 used, u64 budget, u64 allowance, u64 refused) noexcept {
-  constexpr u64 margin = u64{32} << 20;
+constexpr u32 prefetch_frames(u32 quiet, u64 used, u64 budget, u64 allowance, u64 refused,
+                              bool hysteresis = false) noexcept {
+  // Resume only above the high watermark. Never go below the old stop threshold.
+  const u64 margin = (hysteresis && quiet < 8 ? u64{48} : u64{32}) << 20;
   if (!budget || allowance < margin || refused || (used > budget && used - budget > allowance - margin)) return 0;
   return quiet < 8 ? quiet + 1 : 8;
 }
