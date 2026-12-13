@@ -360,7 +360,7 @@ int gpu_host_batch_run(int argc, char** argv) {
       const u32 e = m.below(6);
       const std::lock_guard lock(l.deferred_mu);
       if (e == 0) {
-        l.deferred.textures.insert(1);
+        l.deferred.textures.try_emplace(1, u8{1});
       } else if (e == 1) {
         l.deferred.writes.push_back(ho::DeferredWrite{});
       } else if (e == 2) {

@@ -2135,9 +2135,32 @@ const std::array<object::Fn, 160> kNewerListFunctions = list_table(true);
 
 }  // namespace
 
-void set_list_hooks(const ListHooks& h) noexcept { g_hooks.store(new ListHooks(h), std::memory_order_release); }
+std::atomic<bool> g_direct_host_list{false};
+std::atomic<ID3D12GraphicsCommandList* (*)(const HostList*)> g_direct_cmd{nullptr};
+std::atomic<ID3D12GraphicsCommandList7* (*)(const HostList*)> g_direct_cmd7{nullptr};
+
+void update_direct_host_list(const ListHooks& h) noexcept {
+  const auto cmd = g_direct_cmd.load(std::memory_order_acquire);
+  const auto cmd7 = g_direct_cmd7.load(std::memory_order_acquire);
+  g_direct_host_list.store(cmd != nullptr && h.host_list_commands == cmd && h.host_list_commands7 == cmd7,
+                           std::memory_order_release);
+}
+
+void set_list_hooks(const ListHooks& h) noexcept {
+  g_hooks.store(new ListHooks(h), std::memory_order_release);
+  update_direct_host_list(h);
+}
 
 const ListHooks& list_hooks() noexcept { return hooks(); }
+
+bool direct_host_list() noexcept { return g_direct_host_list.load(std::memory_order_relaxed); }
+
+void register_direct_host_list(ID3D12GraphicsCommandList* (*commands)(const HostList*),
+                               ID3D12GraphicsCommandList7* (*commands7)(const HostList*)) noexcept {
+  g_direct_cmd.store(commands, std::memory_order_release);
+  g_direct_cmd7.store(commands7, std::memory_order_release);
+  update_direct_host_list(hooks());
+}
 
 Hresult create_allocator(This, u32 kind, const Iid* iid, This* out) {
   auto* const allocator = new Allocator{object::Object(kAllocatorFunctions.data()), kind};

@@ -359,7 +359,7 @@ struct HostList {
   };
   mutable std::mutex named_mu;
   // By host copy (its pointer).
-  mutable std::unordered_map<usize, Named> named;
+  mutable FlatMap<usize, Named> named;
   mutable std::mutex entries_mu;
   mutable std::vector<Stated> entries;
   mutable std::mutex away_mu;

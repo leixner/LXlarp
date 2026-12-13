@@ -463,6 +463,21 @@ option(LXLARP_AVX2 "Enable AVX2 code generation (/arch:AVX2) on larp_gpu in rele
 if(LXLARP_AVX2 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   target_compile_options(larp_gpu PRIVATE "$<$<CONFIG:Release,RelWithDebInfo>:/arch:AVX2>")
 endif()
+set(LXLARP_PGO "OFF" CACHE STRING "MSVC PGO mode for larp.exe: OFF, GEN, or USE (requires LXLARP_GPU_LTCG=ON)")
+set_property(CACHE LXLARP_PGO PROPERTY STRINGS OFF GEN USE)
+set(LXLARP_PGO_DIR "${CMAKE_BINARY_DIR}/pgo" CACHE PATH "Directory for MSVC PGO .pgd/.pgc profile data")
+if(MSVC AND LXLARP_GPU_LTCG AND NOT LXLARP_PGO STREQUAL "OFF")
+  file(MAKE_DIRECTORY "${LXLARP_PGO_DIR}")
+  if(LXLARP_PGO STREQUAL "GEN")
+    target_link_options(larp_gpu INTERFACE
+      "$<$<AND:$<CONFIG:Release,RelWithDebInfo>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,larp>>:/GENPROFILE:PGD=${LXLARP_PGO_DIR}/larp.pgd>")
+  elseif(LXLARP_PGO STREQUAL "USE")
+    target_link_options(larp_gpu INTERFACE
+      "$<$<AND:$<CONFIG:Release,RelWithDebInfo>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,larp>>:/USEPROFILE:PGD=${LXLARP_PGO_DIR}/larp.pgd>")
+  else()
+    message(FATAL_ERROR "LXLARP_PGO must be OFF, GEN, or USE (got '${LXLARP_PGO}')")
+  endif()
+endif()
 target_link_libraries(larp_gpu PUBLIC $<$<PLATFORM_ID:Windows>:gdi32> $<$<PLATFORM_ID:Windows>:user32>)
 
 # finals.rs and streamed.rs.

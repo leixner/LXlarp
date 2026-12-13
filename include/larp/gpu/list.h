@@ -392,6 +392,12 @@ struct ListHooks {
 };
 void set_list_hooks(const ListHooks& hooks) noexcept;
 [[nodiscard]] const ListHooks& list_hooks() noexcept;
+// Fast-path flag: true when host_list_commands/host_list_commands7 are bound
+// directly to HostList::list / HostList::list7 (cleared automatically by any
+// custom set_list_hooks override).
+[[nodiscard]] bool direct_host_list() noexcept;
+void register_direct_host_list(ID3D12GraphicsCommandList* (*commands)(const HostList*),
+                               ID3D12GraphicsCommandList7* (*commands7)(const HostList*)) noexcept;
 
 // Installs the lists into the queues (QueueHooks' list entries), keeping the
 // other hooks.

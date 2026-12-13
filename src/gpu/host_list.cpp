@@ -180,10 +180,10 @@ using host::calls;
 usize key(const void* p) { return static_cast<usize>(reinterpret_cast<uptr>(p)); }
 
 // The list's Named of `copy`, made where it has none (the caller holds named_mu).
-Named& named_of(std::unordered_map<usize, Named>& named, const std::shared_ptr<resource::HostTexture>& copy) {
-  auto [it, made] = named.try_emplace(key(copy.get()));
-  if (made) it->second.copy = copy;
-  return it->second;
+Named& named_of(FlatMap<usize, Named>& named, const std::shared_ptr<resource::HostTexture>& copy) {
+  auto [val, made] = named.try_emplace(key(copy.get()));
+  if (made) val->copy = copy;
+  return *val;
 }
 
 }  // namespace

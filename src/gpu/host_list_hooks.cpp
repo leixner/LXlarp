@@ -54,6 +54,7 @@ void fill_list_hooks() noexcept {
   };
   l.host_list_defer = [](const HostList* h, std::function<void()> work) { h->defer(std::move(work)); };
   list::set_list_hooks(l);
+  list::register_direct_host_list(l.host_list_commands, l.host_list_commands7);
 
   barriers::BarriersHooks b = barriers::barriers_hooks();
   b.host_list7 = [](const HostList* h) { return h->list7; };

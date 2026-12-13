@@ -391,10 +391,10 @@ int gpu_host_list_run(int argc, char** argv) {
     const u32 ops = 1 + m.below(12);
     for (u32 k = 0; k < ops; ++k) op(m, list, pool, twins);
     for (const auto& t : pool) {
-      const auto found = list.named.find(static_cast<usize>(reinterpret_cast<uptr>(t.get())));
-      if (found != list.named.end()) {
-        say(std::format("named r{} last {:#x} seen {:#x} write {}", rid(t->texture), found->second.last,
-                        found->second.seen, tf(found->second.write)));
+      const auto* found = list.named.find(static_cast<usize>(reinterpret_cast<uptr>(t.get())));
+      if (found != nullptr) {
+        say(std::format("named r{} last {:#x} seen {:#x} write {}", rid(t->texture), found->last, found->seen,
+                        tf(found->write)));
       }
     }
     std::string held;

@@ -33,12 +33,11 @@ void reuse(std::vector<T>& v) {
   v.swap(gone);
 }
 
-// Reuse for a map or set: the buckets' bytes stand for the Rust's capacity.
-template <class S>
-void reuse_hashed(S& s) {
-  if (s.bucket_count() > kKeepBytes / sizeof(typename S::value_type)) {
-    S fresh;
-    s.swap(fresh);
+// Reuse for a flat hash map: capacity stands for the Rust's capacity.
+template <class K, class V, class H>
+void reuse_hashed(FlatMap<K, V, H>& s) {
+  if (s.capacity() > kKeepBytes / sizeof(typename FlatMap<K, V, H>::Entry)) {
+    s = FlatMap<K, V, H>{};
   } else {
     s.clear();
   }
@@ -145,7 +144,7 @@ void HostList::defer_copy(u8* dst, const u8* src, usize len, StepFrom from) cons
 void HostList::defer_refresh(const std::shared_ptr<shadow::Shadow>& copy, usize address, usize len, u32 ask) const {
   OwnerLock lock(*this, deferred_mu);
   const host::RefreshKey key{reinterpret_cast<usize>(copy.get()), address, len};
-  if (deferred.refreshed.insert(key).second) {
+  if (deferred.refreshed.try_emplace(key, u8{1}).second) {
     push(deferred.copies, host::Step::Kind::Refresh, 0, address, len);
     deferred.copies.back().copy = copy;
     deferred.copies.back().ask = ask;
@@ -156,7 +155,7 @@ void HostList::defer_exact(const std::shared_ptr<shadow::Shadow>& copy, usize ad
   OwnerLock lock(*this, deferred_mu);
   // Apart from a plain refresh of the same range.
   const host::RefreshKey key{reinterpret_cast<usize>(copy.get()), address, len | usize{1} << 63};
-  if (deferred.refreshed.insert(key).second) {
+  if (deferred.refreshed.try_emplace(key, u8{1}).second) {
     push(deferred.copies, host::Step::Kind::Exact, 0, address, len);
     deferred.copies.back().copy = copy;
     deferred.copies.back().ask = ask;
@@ -176,7 +175,10 @@ void HostList::defer_read_back(ID3D12Resource* buffer, u8* dst, std::array<usize
 
 std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> HostList::wrote() const {
   std::lock_guard lock(deferred_mu);
-  return {deferred.wrote.begin(), deferred.wrote.end()};
+  std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> out;
+  out.reserve(deferred.wrote.size());
+  deferred.wrote.for_each([&](const usize& k, const std::shared_ptr<resource::HostTexture>& v) { out.emplace_back(k, v); });
+  return out;
 }
 
 void HostList::note_wrote(usize resource, const std::shared_ptr<resource::HostTexture>& copy) const {
@@ -227,7 +229,7 @@ bool HostList::hold_copy(const std::shared_ptr<shadow::Shadow>& copy) const {
 void HostList::keep(IUnknown* object) const {
   OwnerLock lock(*this, deferred_mu);
   // Once per list: a pipeline and its root signature are named at every change of pipeline, and one hold keeps them.
-  if (deferred.kept_ids.insert(reinterpret_cast<usize>(object)).second) {
+  if (deferred.kept_ids.try_emplace(reinterpret_cast<usize>(object), u8{1}).second) {
     host::defer_calls().add_ref(object);
     deferred.kept.push_back(object);
   }
@@ -235,7 +237,7 @@ void HostList::keep(IUnknown* object) const {
 
 bool HostList::first(usize id) const {
   OwnerLock lock(*this, deferred_mu);
-  return deferred.kept_ids.insert(id).second;
+  return deferred.kept_ids.try_emplace(id, u8{1}).second;
 }
 
 void HostList::hold(std::shared_ptr<void> thing) const {
@@ -245,7 +247,7 @@ void HostList::hold(std::shared_ptr<void> thing) const {
 
 bool HostList::first_use(usize key) const {
   OwnerLock lock(*this, deferred_mu);
-  return deferred.textures.insert(key).second;
+  return deferred.textures.try_emplace(key, u8{1}).second;
 }
 
 void HostList::defer(std::move_only_function<void()> work) const {

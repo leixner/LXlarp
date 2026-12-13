@@ -174,7 +174,8 @@ TEST(gpu_host_list_twins) {
   g_said.clear();
   list.twin_out(depth, twin, gpu::barriers::kWhole);
   CK(list.twins.size() == 1);
-  CK(list.named.at(static_cast<usize>(reinterpret_cast<uptr>(depth.get()))).write);
+  const auto* named_depth = list.named.find(static_cast<usize>(reinterpret_cast<uptr>(depth.get())));
+  CK(named_depth != nullptr && named_depth->write);
   CK((g_said == std::vector<std::string>{"barrier 0x8->0x800", "copy out", "barrier 0x800->0x8", "outside",
                                           "textures", "barrier 0x8->0x80", "pass", "barrier 0x80->0x8", "textures"}));
   CK(list.pass_state_left());

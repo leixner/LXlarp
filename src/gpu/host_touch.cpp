@@ -59,7 +59,7 @@ Touch Touch::of(std::span<const list::HostList* const> runs, std::span<const usi
     {
       const std::lock_guard lock(list->named_mu);
       if (t.textures.empty() && !list->named.empty()) t.textures.reserve(list->named.size());
-      for (const auto& [k, n] : list->named) use_of(t.textures, k).write |= n.write;
+      list->named.for_each([&](const usize& k, const list::Named& n) { use_of(t.textures, k).write |= n.write; });
     }
     {
       const std::lock_guard lock(list->deferred_mu);
@@ -78,7 +78,7 @@ Touch Touch::of(std::span<const list::HostList* const> runs, std::span<const usi
             break;
         }
       }
-      for (const auto& entry : list->deferred.copies_held) t.held.insert(entry.first);
+      list->deferred.copies_held.for_each([&](const usize& k, const std::shared_ptr<shadow::Shadow>&) { t.held.insert(k); });
     }
     {
       const std::lock_guard lock(list->card_declared_mu);
