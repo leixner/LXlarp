@@ -19,6 +19,8 @@ namespace larp::gpu::submit_ahead {
 [[nodiscard]] u64 take_signal_count() noexcept;
 void drain() noexcept;
 void push(std::move_only_function<void()> work);
+void push_present(std::move_only_function<void()> work);
+void wait_present() noexcept;
 [[nodiscard]] bool try_push_signal(std::move_only_function<void()> work);
 
 namespace detail {
@@ -26,6 +28,11 @@ namespace detail {
 [[nodiscard]] constexpr bool eligible(u32 queue_kind, bool queue_empty, bool wait_free, bool can_detach,
                                       bool can_submit_late) noexcept {
   return queue_kind == 0 && queue_empty && wait_free && can_detach && can_submit_late;
+}
+
+[[nodiscard]] constexpr bool cut_eligible(u32 queue_kind, bool queue_empty, bool can_cut, bool can_detach,
+                                          bool can_detach_parts, bool can_submit_late) noexcept {
+  return queue_kind == 0 && queue_empty && can_cut && can_detach && can_detach_parts && can_submit_late;
 }
 
 [[nodiscard]] constexpr bool signal_eligible(u32 queue_kind, bool queue_empty, bool late,
@@ -43,6 +50,8 @@ class Line {
   ~Line();
   [[nodiscard]] bool busy();
   void push(std::move_only_function<void()> work);
+  void push_present(std::move_only_function<void()> work);
+  void wait_present();
   [[nodiscard]] bool try_push(std::move_only_function<void()> work);
   void drain();
 
@@ -53,8 +62,8 @@ class Line {
   std::condition_variable given_, ran_, space_;
   usize producers_waiting_ = 0;
   std::deque<std::move_only_function<void()>> queue_;
-  u64 pushed_ = 0, done_ = 0;
-  std::atomic<u64> pushed_atomic_{0}, done_atomic_{0};
+  u64 pushed_ = 0, done_ = 0, present_target_ = 0;
+  std::atomic<u64> pushed_atomic_{0}, done_atomic_{0}, present_target_atomic_{0};
   u32 drain_waiters_ = 0;
   bool stopping_ = false;
   std::thread worker_;

@@ -306,6 +306,9 @@ std::optional<std::array<u64, 2>> value_met(const ValueWait& stood_at) {
   return f != nullptr ? f(stood_at) : std::nullopt;
 }
 
+template <class What>
+bool hold(This self, What&& what);
+
 // A submission to a queue whose lists are cut at their waits. The lists
 // before the first one that waits run at once if the queue holds nothing;
 // the rest goes behind what the queue holds, part by part
@@ -331,7 +334,8 @@ void submit_cut(This self, std::span<const This> lists) {
       }
   }
   // Detach before returning to the title, which may immediately reset its
-  // lists. Batches with waits retain the original split-and-hold semantics.
+  // lists. Both wait-free and ValueWait-cut direct batches detach on the title
+  // thread and run in strict FIFO order on the submit_ahead worker.
   if (submit_ahead::enabled() && first > 0 && host_late() &&
       submit_ahead::detail::eligible(that.kind, holds_nothing, h.list_cut && first == lists.size(),
                                      h.list_detach != nullptr, h.host_execute_late != nullptr) &&
@@ -339,14 +343,46 @@ void submit_cut(This self, std::span<const This> lists) {
     Taken work = h.list_detach(lists);
     if (h.dlssfg_submitted) h.dlssfg_submitted(lists);
     if (work.lists()) {
-      submit_ahead::push([work = std::move(work), run = h.host_execute_late, kind = that.kind]() mutable {
-        run(std::move(work), kind, {});
+      submit_ahead::push([self, work = std::move(work), run = h.host_execute_late, kind = that.kind]() mutable {
+        if (!hold(self, [&] { return Held{.what = Held::What::Run, .taken = std::move(work)}; })) {
+          run(std::move(work), kind, {});
+        }
         release_held(false, Releaser::Queue);
       });
     } else {
       submit_ahead::drain();
       release_held(false, Releaser::Queue);
     }
+    return;
+  }
+  if (submit_ahead::enabled() && first < lists.size() && host_late() &&
+      submit_ahead::detail::cut_eligible(that.kind, holds_nothing, h.list_cut != nullptr, h.list_detach != nullptr,
+                                         h.list_detach_parts != nullptr, h.host_execute_late != nullptr) &&
+      submit_ahead::ready()) {
+    Taken head = first > 0 ? h.list_detach(lists.first(first)) : Taken();
+    if (h.dlssfg_submitted != nullptr) h.dlssfg_submitted(lists);
+    std::vector<Part> parts = h.list_detach_parts(lists.subspan(first));
+    submit_ahead::push([self, head = std::move(head), parts = std::move(parts), run = h.host_execute_late,
+                        kind = that.kind]() mutable {
+      if (head.lists()) {
+        if (!hold(self, [&] { return Held{.what = Held::What::Run, .taken = std::move(head)}; })) {
+          run(std::move(head), kind, {});
+        }
+      }
+      if (!parts.empty()) {
+        Queue& q = queue_of(self);
+        {
+          std::lock_guard held(q.mu);
+          for (Part& part : parts) {
+            for (const ValueWait& stood_at : part.waits)
+              q.held.push_back(Held{.what = Held::What::Value, .wait = stood_at});
+            q.held.push_back(Held{.what = Held::What::Run, .taken = std::move(part.taken)});
+          }
+        }
+        waits(self);
+      }
+      release_held(false, Releaser::Queue);
+    });
     return;
   }
   submit_ahead::drain();
@@ -477,9 +513,13 @@ Hresult signal(This self, This target, u64 value) {
     // Keep a reference outside the lock even if the bounded FIFO is full.
     std::lock_guard held(that.mu);
     if (submit_ahead::detail::signal_eligible(that.kind, that.held.empty(), true, true) &&
-        submit_ahead::try_push_signal([retained, value] {
+        submit_ahead::try_push_signal([self, retained, value] {
           This live = retained->as_this();
           if (const auto f = hooks().framewaits_signalled) f(reinterpret_cast<uptr>(live), value);
+          if (hold(self, [&] {
+                return Held{.what = Held::What::Signal, .fence = fence::FenceRef::retain(live), .value = value};
+              }))
+            return;
           if (!host_late_signal(live, value)) (void)fence::signal(live, value);
         })) return object::kOk;
   }
@@ -662,29 +702,15 @@ Hresult present(This, u32 planes, const Plane* plane_parameters, const u8*) {
   LARP_ZONE("the title's present");
   const Timed timed(Call::Present);
   const QueueHooks& h = hooks();
-  submit_ahead::drain();
-  // The present is sent ahead too: what waits for a value a flight will
-  // write runs behind that flight, and nothing is settled here; what a queue
-  // holds runs in its own order before anything is forced. Both passes, the
-  // ordinary one and the forced one, are made with `releasing` taken once.
-  //
-  // shortcut: what a queue still holds at a present runs now, whatever its
-  // fence or memory value: a wait is not kept across frames.
-  //
-  // On the console the queue that stands at a wait stays there, and the
-  // present, posted behind it on the same queue, waits with it. The one wait
-  // the title leaves to time is its CPU gate: the frame's graphics lists
-  // wait on the GPU for the gate word, which a write-back job stores, and
-  // nothing on the title's CPU waits for that job before the present of the
-  // same frame is posted. So only time orders the gate's store before the
-  // present; on the console the present simply runs once the queue has
-  // passed the gate. Serving that faithfully means a present held in the
-  // queue behind the wait and made by another thread once the queue reaches
-  // it. The layer instead runs, at the present, everything a queue still
-  // holds, the wait passed unmet. A run's log shows when it happens: "a wait
-  // for a memory value was not met at a present" (each wait passed so, the
-  // first 16) and "a queue still held a submission at a present" (once).
-  release_held_at_present(host_late());
+  const bool async_present = submit_ahead::enabled() && host_late() && submit_ahead::ready();
+  if (async_present) {
+    // Keep at most one present in flight on the submit_ahead worker without
+    // stalling the title render thread on the current frame's queued batches.
+    submit_ahead::wait_present();
+  } else {
+    submit_ahead::drain();
+    release_held_at_present(host_late());
+  }
   const u64 frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
   // (The line of draws and dispatches at frames that are powers of two is
   // the diagnostics build's.)
@@ -697,22 +723,38 @@ Hresult present(This, u32 planes, const Plane* plane_parameters, const u8*) {
     LARP_LOG_ONCE(Info, "gpu",
                   "present: the plane in the HDR10 colour space is the base, the others are laid over it (said once)",
                   log_arg("base", base), log_arg("planes", planes));
+  HostTexture texture;
+  std::vector<HostTexture> over;
   if (base < all.size() && all[base].count > 0 && all[base].resources != nullptr) {
     const This resource = *all[base].resources;
-    const HostTexture texture = h.resource_host_side != nullptr ? h.resource_host_side(resource) : HostTexture();
+    texture = h.resource_host_side != nullptr ? h.resource_host_side(resource) : HostTexture();
     if (texture != nullptr && host_there()) {
       // The planes other than the base, in their order, each by its first resource.
-      std::vector<HostTexture> over;
       for (usize i = 0; i < all.size(); ++i) {
         const Plane& plane = all[i];
         if (i == base || plane.count == 0 || plane.resources == nullptr) continue;
         HostTexture copy = h.resource_host_copy != nullptr ? h.resource_host_copy(*plane.resources) : HostTexture();
         if (copy != nullptr) over.push_back(std::move(copy));
       }
-      const u64 reflex = h.reflex_present_begin != nullptr ? h.reflex_present_begin() : u64{0};
-      if (h.host_present != nullptr) h.host_present(texture, over, frame);
-      if (h.reflex_present_end != nullptr) h.reflex_present_end(reflex);
     }
+  }
+  if (async_present) {
+    submit_ahead::push_present([texture = std::move(texture), over = std::move(over), frame, h]() mutable {
+      release_held_at_present(host_late());
+      if (texture != nullptr && host_there()) {
+        const u64 reflex = h.reflex_present_begin != nullptr ? h.reflex_present_begin() : u64{0};
+        if (h.host_present != nullptr) h.host_present(texture, over, frame);
+        if (h.reflex_present_end != nullptr) h.reflex_present_end(reflex);
+      }
+      if (const auto hook = g_on_present.load(std::memory_order_acquire)) hook();
+      LARP_FRAME_MARK;
+    });
+    return object::kOk;
+  }
+  if (texture != nullptr && host_there()) {
+    const u64 reflex = h.reflex_present_begin != nullptr ? h.reflex_present_begin() : u64{0};
+    if (h.host_present != nullptr) h.host_present(texture, over, frame);
+    if (h.reflex_present_end != nullptr) h.reflex_present_end(reflex);
   }
   if (const auto hook = g_on_present.load(std::memory_order_acquire)) hook();
   // The profiler's frame: from present to present.

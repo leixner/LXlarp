@@ -69,6 +69,14 @@ void push(std::move_only_function<void()> work) {
   g_count.fetch_add(1, std::memory_order_relaxed);
 }
 
+void push_present(std::move_only_function<void()> work) {
+  g_line.load(std::memory_order_acquire)->push_present(std::move(work));
+}
+
+void wait_present() noexcept {
+  if (detail::Line* const current = g_line.load(std::memory_order_acquire)) current->wait_present();
+}
+
 bool try_push_signal(std::move_only_function<void()> work) {
   detail::Line* const line = g_line.load(std::memory_order_acquire);
   if (line == nullptr || !line->try_push(std::move(work))) return false;
@@ -105,6 +113,37 @@ void Line::push(std::move_only_function<void()> work) {
   pushed_atomic_.store(pushed_, std::memory_order_release);
   lock.unlock();
   given_.notify_one();
+}
+
+void Line::push_present(std::move_only_function<void()> work) {
+  std::unique_lock lock(mutex_);
+  if (queue_.size() >= capacity_) {
+    const sync_trace::Scope timing(sync_trace::Phase::Capacity);
+    ++producers_waiting_;
+    space_.wait(lock, [&] { return queue_.size() < capacity_; });
+    --producers_waiting_;
+  }
+  queue_.push_back(std::move(work));
+  ++pushed_;
+  present_target_ = pushed_;
+  pushed_atomic_.store(pushed_, std::memory_order_release);
+  present_target_atomic_.store(present_target_, std::memory_order_release);
+  lock.unlock();
+  given_.notify_one();
+}
+
+void Line::wait_present() {
+  if (worker_.joinable() && worker_.get_id() == std::this_thread::get_id()) return;
+  const u64 target_fast = present_target_atomic_.load(std::memory_order_acquire);
+  if (done_atomic_.load(std::memory_order_acquire) >= target_fast) [[likely]] return;
+  std::unique_lock lock(mutex_);
+  const u64 target = present_target_;
+  if (done_ >= target) return;
+  const sync_trace::Scope blocked(sync_trace::Phase::Drain);
+  const record_samples::Scope timing(record_samples::Phase::Drain);
+  ++drain_waiters_;
+  ran_.wait(lock, [&] { return done_ >= target; });
+  --drain_waiters_;
 }
 
 bool Line::try_push(std::move_only_function<void()> work) {

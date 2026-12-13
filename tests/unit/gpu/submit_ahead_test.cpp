@@ -89,3 +89,50 @@ TEST(submit_ahead_fifo_drains_all_work_queued_before_the_boundary) {
   CHECK(ran.size() == 32);
   for (int i = 0; i < static_cast<int>(ran.size()); ++i) CHECK(ran[static_cast<usize>(i)] == i);
 }
+
+TEST(submit_ahead_cut_eligible_checks_direct_empty_late_detachable_queues) {
+  CHECK(sa::detail::cut_eligible(0, true, true, true, true, true));
+  CHECK(!sa::detail::cut_eligible(2, true, true, true, true, true));
+  CHECK(!sa::detail::cut_eligible(0, false, true, true, true, true));
+  CHECK(!sa::detail::cut_eligible(0, true, false, true, true, true));
+  CHECK(!sa::detail::cut_eligible(0, true, true, false, true, true));
+  CHECK(!sa::detail::cut_eligible(0, true, true, true, false, true));
+  CHECK(!sa::detail::cut_eligible(0, true, true, true, true, false));
+}
+
+TEST(submit_ahead_present_backpressure_waits_for_prior_present_only) {
+  sa::detail::Line line(8);
+  std::promise<void> p1_started, p1_release, post_started, post_release;
+  auto p1_gate = p1_release.get_future();
+  auto post_gate = post_release.get_future();
+  std::atomic<int> order{0};
+  int p1_done = 0, post_done = 0, p2_done = 0;
+
+  // Queue present #1 and wait until it is executing on the worker.
+  line.push_present([&] {
+    p1_started.set_value();
+    p1_gate.wait();
+    p1_done = ++order;
+  });
+  p1_started.get_future().wait();
+
+  // Queue frame N+1 work after present #1; release present #1 so wait_present returns
+  // even while the post-present work is still blocked!
+  line.push([&] {
+    post_started.set_value();
+    post_gate.wait();
+    post_done = ++order;
+  });
+  p1_release.set_value();
+  post_started.get_future().wait();
+
+  // wait_present() must NOT block on the post-present work (frame N+1 batches).
+  line.wait_present();
+  CHECK(p1_done == 1 && post_done == 0);
+
+  // Queue present #2 behind the post-present work, then release and drain.
+  line.push_present([&] { p2_done = ++order; });
+  post_release.set_value();
+  line.drain();
+  CHECK(post_done == 2 && p2_done == 3);
+}
