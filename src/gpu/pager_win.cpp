@@ -574,9 +574,11 @@ void lower_budget() {
   const auto options = g_test_burst.has_value() ? g_test_options : [&] {
     const bool map16 = requested("LARP_STREAM_MAP_16M");
     const bool pool3300 = requested("LARP_STREAM_POOL_3300M");
+    const bool pool3050 = !pool3300 && requested("LARP_STREAM_POOL_3050M");
+    const u64 pool_mb = pool3300 ? u64{3300} : (pool3050 ? u64{3050} : u64{0});
     return StreamOptions{map16 || requested("LARP_STREAM_MAP_8M"), requested("LARP_STREAM_RESERVE_128M"),
-                         pool3300 || requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_ADAPTIVE"),
-                         pool3300 ? u64{3300} : u64{0}, map16 ? u64{16} : u64{0}};
+                         pool_mb != 0 || requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_ADAPTIVE"),
+                         pool_mb, map16 ? u64{16} : u64{0}};
   }();
   g_max_map = options.max_map_mb ? (options.max_map_mb << 20) : (options.wide ? (u64{8} << 20) : kBurstMaxMap);
   const u64 reserve = options.large ? (u64{128} << 20) : kBurstBytes;
