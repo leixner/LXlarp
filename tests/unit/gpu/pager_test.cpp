@@ -521,13 +521,56 @@ TEST(gpu_pager_stream_experiments_leave_native_and_manual_budgets_alone) {
 
 TEST(gpu_pager_burst_sizes_are_disjoint_at_each_boundary) {
   constexpr u64 kib = 1024;
-  for (usize i = 0; i < 4; ++i) {
+  for (usize i = 0; i < 6; ++i) {
     const u64 upper = (256 * kib) << i;
     CHECK(pd::map_bin(upper) == i);
     CHECK(pd::map_bin(upper + 1) == i + 1);
   }
   CHECK(pd::map_bin(0) == 0);
-  CHECK(pd::map_bin(~u64{0}) == 4);
+  CHECK(pd::map_bin(~u64{0}) == 6);
+}
+
+TEST(gpu_pager_expanded_streaming_preserves_charge_and_headroom_limits) {
+  const auto saved = gpu::cardmem::cardmem_hooks();
+  gpu::cardmem::CardmemHooks card;
+  card.host_initialized = [] { return true; };
+  card.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {u64{7} << 30, u64{4} << 30, 0, 0};
+    return true;
+  };
+  gpu::cardmem::set_cardmem_hooks(card);
+  gpu::cardmem::detail::reset();
+  Arena a(256, 0);
+  REQUIRE(a.base != 0);
+  pd::reset();
+  pg::PagerHooks hooks;
+  hooks.host_adapter_memory = [] { return u64{8} << 30; };
+  pg::set_pager_hooks(hooks);
+  pd::set_stream_options_for_tests(false, true, {true, true, true});
+  const u64 base = 2800 * kMib;
+  g_title.budget = 3000 * kMib;
+  pg::install(where(), in_flight, std::nullopt);
+  pg::open(a.base, a.len);
+  pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+  CHECK(g_title.budget == base);
+  g_title.used = base;
+  constexpr u64 reserve = 128 * kMib;
+  Map over(1, 0, {8 * kMib + 1}), exact(1, 0, {8 * kMib}), page(1, 0, {kPage});
+  pg::stream_headroom(reserve + pd::kBurstGuard - 1);
+  CHECK(!pg::alloc_map(exact.bytes));
+  pg::stream_headroom(reserve + pd::kBurstGuard);
+  CHECK(!pg::alloc_map(over.bytes));
+  g_title.used += 120 * kMib;
+  const bool admitted = pg::alloc_map(exact.bytes);
+  CHECK(admitted && g_title.used == base + reserve);
+  CHECK(!pg::alloc_map(page.bytes));
+  if (admitted) pg::free_map(exact.bytes);
+  CHECK(g_title.used == base + 120 * kMib && pd::breaches() == 0);
+  pd::MapSizes sizes;
+  CHECK(pd::take_counts(&sizes)[pd::kRefusedBudget] == 3);
+  CHECK(sizes.refused[6] == 1 && sizes.burst[5] == 1);
+  gpu::cardmem::set_cardmem_hooks(saved);
+  gpu::cardmem::detail::reset();
 }
 
 TEST(gpu_pager_automatic_burst_admits_two_mib_and_caps_total_charge) {

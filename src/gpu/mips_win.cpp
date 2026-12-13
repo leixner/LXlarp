@@ -1,6 +1,7 @@
 #include "larp/gpu/mips.h"
 
 #include <windows.h>
+#include <chrono>
 #include <d3d12.h>
 
 #include <algorithm>
@@ -133,7 +134,10 @@ struct Name {
 };
 
 // A change of a handle's level set.
+using MipClock = std::chrono::steady_clock;
 struct Change {
+  // Only finer set_levels requests are timed, through CPU exchange (not GPU completion).
+  MipClock::time_point promotion_start{};
   u64 id = 0;
   // The first title level the handle holds once it is complete.
   u32 first = 0;
@@ -412,6 +416,29 @@ struct Mips {
 };
 
 std::mutex g_mu;
+bool mip_stats_on() {
+  static const bool enabled = [] {
+    const char* const v = std::getenv("LARP_MIP_STATS");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return enabled;
+}
+// Per meter window, protected by g_mu. Requests can finish in a later window.
+struct MipStats {
+  u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
+  u64 queued = 0, incomplete = 0, slow = 0, pending_views = 0, unmatched_views = 0;
+  double total_ms = 0, max_ms = 0;
+};
+MipStats g_stats;
+void promotion_queued(const Change& c, bool whole) {
+  if (c.promotion_start == MipClock::time_point{}) return;
+  const double ms = std::chrono::duration<double, std::milli>(MipClock::now() - c.promotion_start).count();
+  ++g_stats.queued;
+  g_stats.incomplete += !whole;
+  g_stats.slow += ms >= 100;
+  g_stats.total_ms += ms;
+  g_stats.max_ms = std::max(g_stats.max_ms, ms);
+}
 Mips& mips_locked() {
   static Mips* const m = new Mips;
   return *m;
@@ -576,6 +603,20 @@ void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) 
   c.hosted = std::move(hosted);
   c.name = name;
   c.found = found;
+  if (mip_stats_on()) {
+    if (c.id == 0) {
+      ++g_stats.initial;
+      g_stats.coarse += first != 0;
+    } else if (first < r.target) {
+      c.promotion_start = MipClock::now();
+      ++g_stats.finer;
+      g_stats.to_zero += first == 0;
+      g_stats.hits += found;
+      g_stats.behind += !r.changes.empty();
+    } else if (first > r.target) {
+      ++g_stats.coarser;
+    }
+  }
   r.target = first;
   r.changes.push_back(std::move(c));
 }
@@ -822,6 +863,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
       return;
     }
     exchange(handle, r, c.first, shape, hosted, {});
+    promotion_queued(c, true);
     if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
     r.shown = Shown{c.first, shape, hosted};
     r.shown_name = c.name;
@@ -888,6 +930,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
     }
   }
   exchange(handle, r, c.first, shape, hosted, std::move(ops));
+  promotion_queued(c, whole);
   std::optional<Name> indexed;
   if (c.name && whole && store.enter(*c.name, r.key, hosted)) indexed = c.name;
   if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
@@ -1120,6 +1163,7 @@ void reset() {
     const std::lock_guard lock(g_mu);
     Mips& m = mips_locked();
     m = Mips{};
+    g_stats = {};
     g_buffers.store(0, std::memory_order_relaxed);
     g_has_kept.store(false, std::memory_order_release);
   }
@@ -1311,8 +1355,14 @@ void view_of(const std::array<u32, 14>& resource, const std::array<u32, 16>& des
       }
       // Levels below those shown that a change still on its way brings: the
       // title swapped them in before their reads landed.
-      if (r->shown && first < r->shown->first &&
-          std::any_of(r->changes.begin(), r->changes.end(), [&](const Change& c) { return c.first <= first; })) {
+      const bool finer = r->shown && first < r->shown->first;
+      const bool pending = finer && std::any_of(r->changes.begin(), r->changes.end(),
+                                                [&](const Change& c) { return c.first <= first; });
+      if (finer && mip_stats_on()) {
+        if (pending) ++g_stats.pending_views;
+        else ++g_stats.unmatched_views;
+      }
+      if (pending) {
         premise(kUnlanded, [&] {
           return fmt("a view of handle %#llx from level %u, whose reads have not all landed (shown from %u)", ull(handle),
                      first, r->shown->first);
@@ -1906,6 +1956,24 @@ void given_up(u64 discarded, u64 reset_bytes, u64 refused) {
 u64 given_up_bytes() noexcept { return g_given_up.load(std::memory_order_relaxed); }
 
 void line(f64 /*frames*/) {
+  if (mip_stats_on()) {
+    MipStats s;
+    {
+      const std::unique_lock lock(g_mu, std::try_to_lock);
+      if (lock.owns_lock()) {
+        s = g_stats;
+        g_stats = {};
+      }
+    }
+    if (s.initial || s.finer || s.coarser || s.queued || s.pending_views || s.unmatched_views)
+      log_text(Level::Info, kModule,
+               fmt("mip selection: initial=%llu initial_nonzero=%llu finer=%llu to_zero=%llu coarser=%llu "
+                   "finer_cached=%llu finer_behind=%llu finer_queued=%llu incomplete=%llu queue_ge100ms=%llu "
+                   "queue_ms_total=%.2f queue_ms_max=%.2f pending_views=%llu unmatched_views=%llu",
+                   ull(s.initial), ull(s.coarse), ull(s.finer), ull(s.to_zero), ull(s.coarser), ull(s.hits),
+                   ull(s.behind), ull(s.queued), ull(s.incomplete), ull(s.slow), s.total_ms, s.max_ms,
+                   ull(s.pending_views), ull(s.unmatched_views)));
+  }
   u64 counts[kPremises];
   u64 sum = 0;
   for (usize i = 0; i < kPremises; ++i) {

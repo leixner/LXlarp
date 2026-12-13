@@ -180,11 +180,20 @@ inline constexpr u64 kBurstMaxMap = u64{2} << 20;
 inline constexpr u64 kBurstBytes = u64{64} << 20;
 inline constexpr u64 kBurstGuard = u64{256} << 20;
 
-[[nodiscard]] constexpr u64 burst_ceiling(u64 budget, u64 own) noexcept {
+[[nodiscard]] constexpr u64 burst_ceiling(u64 budget, u64 own, u64 allowance = kBurstBytes) noexcept {
   if (own <= budget) return 0;
-  return own - budget < kBurstBytes ? own : budget + kBurstBytes;
+  return own - budget < allowance ? own : budget + allowance;
 }
-void set_stream_options_for_tests(std::optional<bool> reuse, std::optional<bool> burst) noexcept;
+struct StreamOptions {
+  bool wide = false, large = false, raised = false;
+};
+[[nodiscard]] constexpr u64 raised_pool(u64 base, u64 own, u64 process, u64 physical, u64 spare, u64 reserve) noexcept {
+  constexpr u64 target = u64{2800} << 20;
+  if (!base || base >= target || own <= target || physical < (u64{7680} << 20) || process < (u64{6400} << 20))
+    return base;
+  return spare >= target - base + reserve + kBurstGuard ? target : base;
+}
+void set_stream_options_for_tests(std::optional<bool> reuse, std::optional<bool> burst, StreamOptions options = {}) noexcept;
 
 // The ceiling the reserve may reach (the title's own budget, `own`): only for a budget asked for at launch
 // (--stream-budget) with the process's card budget known; an automatic budget or an unknown card budget has none.
@@ -330,7 +339,7 @@ inline constexpr usize kBlocksCpu = 0, kBlocksGpu = 1, kSlotsCpu = 2, kSlotsGpu 
 
 // The frame's counts, taken (they start again from zero).
 struct MapSizes {
-  static constexpr usize bins = 5;
+  static constexpr usize bins = 7;
   std::array<u64, bins> refused{}, burst{};
   u64 burst_total = 0;
 };
@@ -338,7 +347,9 @@ struct MapSizes {
   if (bytes <= kSmallReserveMaxAlloc) return 0;
   if (bytes <= (u64{512} << 10)) return 1;
   if (bytes <= (u64{1} << 20)) return 2;
-  return bytes <= kBurstMaxMap ? 3 : 4;
+  if (bytes <= kBurstMaxMap) return 3;
+  if (bytes <= (u64{4} << 20)) return 4;
+  return bytes <= (u64{8} << 20) ? 5 : 6;
 }
 [[nodiscard]] std::array<u64, kCounts> take_counts(MapSizes* sizes = nullptr) noexcept;
 // What is handed out by the allocator's own count, and the blocks resting.
