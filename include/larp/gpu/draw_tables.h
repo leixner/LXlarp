@@ -319,16 +319,16 @@ template <class A>
     }
     target = to->chunk;
   }
-  const auto found = st.list_views.find(std::pair<u64, u64>{heap_key, target});
+  const u32* const found = st.list_views.find(std::pair<u64, u64>{heap_key, target});
   const bool one = std::all_of(starts.begin(), starts.end(), [&](const Placed& p) { return p.chunk == target; });
-  if (found == st.list_views.end() || !one) {
+  if (found == nullptr || !one) {
     a.not_one_chunk();
     return std::nullopt;
   }
   if (!lone) {
     for (const Placed& p : starts) made.emplace_back(p.slot, static_cast<u32>(p.offset * 8));
   }
-  return a.gpu_handle(*host, found->second);
+  return a.gpu_handle(*host, *found);
 }
 
 // Mirror the final word the GPU would load. A private list may contain

@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/containers/flat_map.h"
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/list.h"
@@ -430,7 +431,7 @@ struct TableConstants {
 };
 
 struct Built {
-  std::map<u32, TableConstants> constants;
+  FlatMap<u32, TableConstants> constants;
   bool made = false;
   u64 part = 0;
   u64 list = 0;
@@ -839,6 +840,14 @@ void reuse_map(M& m) {
     m.clear();
   }
 }
+template <class K, class V, class H>
+void reuse_map(FlatMap<K, V, H>& m) {
+  if (m.capacity() * sizeof(typename FlatMap<K, V, H>::Entry) > kKeepBytes) {
+    m = FlatMap<K, V, H>{};
+  } else {
+    m.clear();
+  }
+}
 
 // What one bind puts together, kept for its room.
 struct Scratch {
@@ -983,11 +992,11 @@ struct State {
   Seen seen;
   std::unordered_map<RootUavKey, RootSlot, RootUavHash> root_uav_slots;
   std::array<std::vector<SlotTable>, 2> table_slots;
-  std::unordered_map<u32, std::unique_ptr<Built>> persistent;
+  FlatMap<u32, std::unique_ptr<Built>> persistent;
   std::vector<std::unique_ptr<Built>> built_pool;
   std::unique_ptr<Built> lent;
   std::pair<usize, std::vector<u32>> singles;
-  std::unordered_map<std::pair<u64, u64>, u32, PairHash> list_views;
+  FlatMap<std::pair<u64, u64>, u32, PairHash> list_views;
   bool tables_gone = false;
   std::vector<UploadBlock> upload_blocks;
   u64 part = 0;

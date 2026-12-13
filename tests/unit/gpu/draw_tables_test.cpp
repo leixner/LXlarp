@@ -87,7 +87,7 @@ void bound(dr::State& st) {
   st.table_slots[0].resize(1);
   st.table_slots[0][0].table = 0x1000 + 32;
   st.table_slots[0][0].described = dr::Described{dr::Described::Kind::Transient, 1};
-  st.list_views.emplace(std::pair<u64, u64>{0x55, 0x10}, 7);
+  st.list_views.try_emplace(std::pair<u64, u64>{0x55, 0x10}, 7u);
 }
 
 }  // namespace

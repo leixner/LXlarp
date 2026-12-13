@@ -373,6 +373,7 @@ struct HostList {
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
   mutable std::mutex pipelines_mu;
+  mutable FlatMap<u64, u8> pipeline_hashes;
   mutable std::set<std::string, std::less<>> pipelines;
   mutable std::atomic<u8> repeat_{0};
   mutable std::atomic<u64> hudless_{0};

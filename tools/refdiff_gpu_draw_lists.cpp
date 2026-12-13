@@ -358,7 +358,9 @@ void dump(const dr::State& st, bool compute, dr::At at) {
     s += "]";
   }
   std::vector<std::pair<usize, u32>> views;
-  for (const auto& [key, v] : st.list_views) views.emplace_back(static_cast<usize>(key.second), v);
+  st.list_views.for_each([&](const std::pair<u64, u64>& key, u32 v) {
+    views.emplace_back(static_cast<usize>(key.second), v);
+  });
   std::sort(views.begin(), views.end());
   s += " v[";
   for (const auto& [c, v] : views) s += std::format("{}:{},", c, v);

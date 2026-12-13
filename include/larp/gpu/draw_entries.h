@@ -71,11 +71,19 @@ template <class A>
 template <class A, class Views>
 [[nodiscard]] std::optional<u32> null_constants_by(A& a, Views& list_views, usize heap_key) {
   const auto key = std::pair<u64, u64>{heap_key, 0};
-  if (const auto it = list_views.find(key); it != list_views.end()) return it->second;
+  if constexpr (std::is_pointer_v<decltype(list_views.find(key))>) {
+    if (const auto* const v = list_views.find(key)) return *v;
+  } else {
+    if (const auto it = list_views.find(key); it != list_views.end()) return it->second;
+  }
   const std::optional<u32> index = a.single();
   if (!index) return std::nullopt;
   a.null_raw_at(*index);
-  list_views.emplace(key, *index);
+  if constexpr (std::is_pointer_v<decltype(list_views.find(key))>) {
+    list_views.try_emplace(key, *index);
+  } else {
+    list_views.emplace(key, *index);
+  }
   return index;
 }
 

@@ -121,21 +121,21 @@ u32 entries_in(const descriptor::Heap& heap, u64 table) noexcept { return entrie
 
 std::unique_ptr<Built>& built_mut(State& state, bool compute, At at) {
   if (!at.persistent) return state.table_slots[compute ? 1 : 0][at.index].built;
-  auto [it, made] = state.persistent.try_emplace(at.index);
+  auto [val, made] = state.persistent.try_emplace(at.index);
   if (made) {
     if (state.built_pool.empty()) {
-      it->second = std::make_unique<Built>();
+      *val = std::make_unique<Built>();
     } else {
-      it->second = std::move(state.built_pool.back());
+      *val = std::move(state.built_pool.back());
       state.built_pool.pop_back();
     }
   }
-  return it->second;
+  return *val;
 }
 
 const Built& built_ref(const State& state, bool compute, At at) {
   if (!at.persistent) return *state.table_slots[compute ? 1 : 0][at.index].built;
-  return *state.persistent.at(at.index);
+  return **state.persistent.find(at.index);
 }
 
 std::optional<Lasts> read_entry(State& state, const HostList* list, std::optional<u32> title, u32 word, u64 handle,

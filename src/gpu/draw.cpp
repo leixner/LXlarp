@@ -590,10 +590,10 @@ void State::clear() {
   // (Kept with bounded vectors' room: a list reset forgets them.)
   for (auto& slots : table_slots)
     for (SlotTable& t : slots) t.forget();
-  for (auto& [index_of, b] : persistent) {
+  persistent.for_each([&](const u32&, std::unique_ptr<Built>& b) {
     b->reuse();
     if (built_pool.size() < kBuiltPoolMost) built_pool.push_back(std::move(b));
-  }
+  });
   reuse_map(persistent);
   if (lent) lent->reuse();
   singles.first = 0;

@@ -826,7 +826,9 @@ void one_case(Mix& m) {
       dump(st, compute, at);
     }
     std::vector<std::tuple<usize, u64, u32>> views;
-    for (const auto& [k, v] : st.list_views) views.emplace_back(hk(static_cast<usize>(k.first)), k.second, v);
+    st.list_views.for_each([&](const std::pair<u64, u64>& k, u32 v) {
+      views.emplace_back(hk(static_cast<usize>(k.first)), k.second, v);
+    });
     std::sort(views.begin(), views.end());
     std::string s = " v[";
     for (const auto& [h, ch, v] : views) s += std::format("{}.{}:{},", h, ch, v);

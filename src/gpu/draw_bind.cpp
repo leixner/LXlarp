@@ -115,8 +115,8 @@ struct BindReal {
       const At at = d.kind == Described::Kind::Persistent ? At{true, static_cast<u32>(d.value)} : At{false, view.slot};
       const Built& b = built_ref(st, compute, at);
       const u32 k = view.dword / 8;
-      if (const auto it = b.constants.find(k); it != b.constants.end() && k < b.words.size())
-        return draw::root_view(list, b.words[k], it->second, view);
+      if (const TableConstants* const tc = b.constants.find(k); tc != nullptr && k < b.words.size())
+        return draw::root_view(list, b.words[k], *tc, view);
     }
     // Null view or an entry beyond the table.
     return draw::root_view(list, 0, TableConstants{}, view);

@@ -397,7 +397,9 @@ bool HostList::skippable_after_steps() const {
 }
 
 void HostList::used_pipeline(std::string_view name) const {
+  const u64 h = fast64(std::span<const u8>(reinterpret_cast<const u8*>(name.data()), name.size()));
   OwnerLock lock(*this, pipelines_mu);
+  if (!pipeline_hashes.try_emplace(h, u8{1}).second) return;
   if (!pipelines.contains(name)) pipelines.emplace(name);
 }
 
@@ -587,6 +589,7 @@ void HostList::clear() const {
   pass_state.store(false, std::memory_order_relaxed);
   {
     std::lock_guard lock(pipelines_mu);
+    pipeline_hashes.clear();
     pipelines.clear();
   }
   {
