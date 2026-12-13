@@ -47,6 +47,9 @@ inline constexpr u32 kTableCbvLimit = 4;
 inline constexpr u32 kTableCbvBytes = 65536;
 // Other codes through 0x10a belong to the existing host words.
 inline constexpr u32 kUserTableBias = 0x10b;
+// A final list entry, after staging and per-stage substitutions. Its
+// user-data slot and dword refer to the original view table.
+inline constexpr u32 kUserTableWord = 0x110;
 
 // An instruction: block and index in ir::Block::insts.
 using Site = std::pair<usize, usize>;

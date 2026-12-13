@@ -463,6 +463,9 @@ bool dred(const host::HostListCalls& c) { return c.dred_on != nullptr && c.dred_
 }  // namespace
 
 HostList::~HostList() {
+#ifdef _WIN32
+  if (recording) async_lane::restore(*recording, list, list7);
+#endif
   if (owns_list && calls().release_list != nullptr) {
     if (list != nullptr) calls().release_list(list);
     if (list7 != nullptr) calls().release_list(reinterpret_cast<ID3D12GraphicsCommandList*>(list7));
@@ -499,6 +502,9 @@ void HostList::close() const {
       return;
     }
   }
+#ifdef _WIN32
+  if (recording) async_lane::restore(*recording, list, list7);
+#endif
   closed_side(kLeaseList);
 }
 

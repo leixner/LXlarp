@@ -65,6 +65,13 @@ TEST(bcpack_wide_lanes_equal_plain_lanes) {
       const auto b = bcpack::decode(bc, src, wide, *t);
       CHECK(a.has_value() == b.has_value());
       CHECK(plain == wide);
+      if (bc == 1 || bc == 7) {
+        std::vector<u8> packed(blocks * block, 0xA5);
+        bcpack::detail::lanes_for_tests(1);
+        const auto result = bcpack::decode(bc, src, packed, *t);
+        CHECK(a.has_value() == result.has_value());
+        CHECK(plain == packed);
+      }
       a ? ++decoded : ++failed;
       return a.has_value();
     };

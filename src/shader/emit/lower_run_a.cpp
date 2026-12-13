@@ -267,6 +267,13 @@ Lower::Lower(const Parts& x, Fixed& fixed, const std::map<ir::Value, Why>& bad, 
       gone_slot = s.lds_dwords;
       s.lds_dwords += div_ceil(group, 32);
     }
+    // Keep the ordinary pair separate for guarded lane reads. The extra
+    // four words must fit alongside every other allocation in the group.
+    if (group == 64 && exchange && !detail::switches.local_waves && s.lds_dwords <= 8192 - 4 &&
+        (emit::shader_opt() & kOptPing)) {
+      alternating_base_ = s.lds_dwords;
+      s.lds_dwords += 4;
+    }
     if (console_lanes || (one_wave && s.lds_dwords > 0)) {
       s.wave_size = wave_lanes;
     }

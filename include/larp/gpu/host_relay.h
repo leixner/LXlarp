@@ -53,6 +53,8 @@ struct RelayCalls {
   // `f` with the value of `of`'s fence the other queue was told to wait for. False (and `f` not called): none.
   bool (*flights)(Host& host, usize of, u64 floor, const std::function<void(std::span<const FlightAt>, u64)>& f) =
       nullptr;
+  // Optional fence-only query when send reason counters are disabled.
+  u64 (*send_fence)(Host& host) = nullptr;
   // Host::order (17): host queue `queue` goes behind the other's fence at `value`, counted for `why`; whether a wait
   // was put on the queue.
   bool (*order)(Host& host, usize queue, u64 value, usize why) = nullptr;

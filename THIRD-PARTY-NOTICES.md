@@ -69,7 +69,15 @@ The texture layout code follows AMD's addrlib as shipped in Mesa under `src/amd/
 
 The XMA decoder follows FFmpeg's `libavcodec/wmaprodec.c`, and its tables are converted from `libavcodec/wmaprodata.h`. FFmpeg is licensed under LGPL-2.1-or-later; this derived code is used here under GPL-3.0-or-later, as that licence permits. FFmpeg: https://ffmpeg.org, copyright the FFmpeg developers; the authors of those two files are named in their headers upstream.
 
-## Linked into `larp.exe` from outside this tree
+### Native Windows builds
+
+- [libopus](third_party/opus/COPYING) decodes Opus audio.
+- [mimalloc](third_party/mimalloc/LICENSE.txt) provides memory allocation.
+- [D3D12 Memory Allocator](third_party/d3d12ma/LICENSE.txt) handles graphics memory. See its [notices](third_party/d3d12ma/NOTICES.txt).
+- [NVIDIA Image Scaling](third_party/nis/LICENSE.txt) includes its license in the source tree.
+
+## Optional Rust backend dependencies
+
 
 ### LarpCity (`third_party/larp`, a git submodule)
 

@@ -381,6 +381,7 @@ struct Lower {
   usize cur_ = 0;
   std::map<std::tuple<usize, bool, structure::Bool>, V> bools_;
   structure::Reordered reordered_;
+  usize sift_left_ = 32;  // Cap the extra searches per lowering attempt.
   std::map<ir::Value, V> lane_bits_;
   const std::map<ir::Value, std::pair<usize, usize>>& phi_at_;
   const Readers& readers_;
@@ -438,6 +439,9 @@ struct Lower {
   own_bits::OwnBits own_bits_;
   std::optional<V> clane_;
   std::optional<V> pair_;
+  std::optional<u32> alternating_base_;
+  std::map<usize, usize> exchanges_in_block_;
+  std::map<usize, bitcode::Module::Exchanges> exchanges_;
   std::optional<u32> halves_;
   std::optional<V> wave_base_;
   const std::map<u8, std::pair<bool, std::optional<u8>>>& half_outputs_;

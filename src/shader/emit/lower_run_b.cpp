@@ -176,6 +176,7 @@ Lowered Lower::run() {
   }
   fill_phis();
   settle_left();
+  if (alternating_base_ && !exchanges_.empty()) s_.m.schedule_exchanges(*alternating_base_, exchanges_);
   // A join made after the joins were filled would go out with no edge, which the host's
   // converter faults on: the program is refused instead.
   if (!(pending_masks_.empty() && made_phis_.empty() && data_phis_.empty() && free_phis_.empty())) {

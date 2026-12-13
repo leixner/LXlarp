@@ -391,7 +391,7 @@ void warn(Warn kind, std::format_string<A...> fmt, A&&... a) {
   say(Level::Error, "mips: the title's branch at {:#x} was reached ({}), which is not transcribed; stopping", address,
       what);
   log_flush();
-#if defined(LARP_FLAVOR_AMD)
+#if defined(LARP_FLAVOR_AMD) || defined(LARP_CPP_AMD)
   // The AMD line's mips.rs: reached after a lost device too (a level that could not be read back), so the
   // submitting thread gets the time to log the removal (device-removed data) and end the run itself.
   std::this_thread::sleep_for(std::chrono::seconds(5));

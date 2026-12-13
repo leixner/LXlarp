@@ -198,6 +198,12 @@ template <class A, class St, class P>
       values.clear();
       values.resize(dwords, 0);
       for (const auto& u : t.host.user_data) {
+        if constexpr (requires { a.table_word(st, compute, u.slot, u.dword, made); }) {
+          if (static_cast<u32>(u.root) == shader::resource::kUserTableWord) {
+            values.at(u.index) = a.table_word(st, compute, u.slot, u.dword, made);
+            continue;
+          }
+        }
         if constexpr (requires { stage.table_cbvs; }) {
           const u32 k = static_cast<u32>(u.root) - shader::resource::kUserTableBias;
           if (k < stage.table_cbvs.size()) {

@@ -441,6 +441,12 @@ class Module {
   V select(usize block, V c, V t, V f);
   V extract(usize block, V agg, u32 index);
   V call(usize block, V f, std::vector<V> args);
+
+  // Consecutive scalar SRV reads emitted for ONE s_buffer_load. The
+  // unshifted base becomes easier to bound after phi and cast folding.
+  void note_smem(V base, u32 lane, V load, V value) {
+    smem_.push_back({base, lane, load, value});
+  }
   // A phi at the top of `block`; incoming values come with set_phi.
   V phi(usize block, Ty ty);
   // The address of element `index` of the array `ptr` points to.
@@ -502,6 +508,12 @@ class Module {
   // panics (an index out of range) the module fails, left as far as the
   // passes came.
   void optimise(u32 passes);
+
+  struct Exchanges {
+    V fence{};
+    std::vector<V> pairs;
+  };
+  void schedule_exchanges(u32 base, const std::map<usize, Exchanges>& sites);
   // See opt::Usage: over the blocks reached from the entry.
   [[nodiscard]] opt::Usage usage() const;
   // An integer constant's width and value (the bits of that width).
@@ -555,6 +567,8 @@ class Module {
   std::vector<Func> funcs_;
   std::map<std::string, u32, std::less<>> func_ids_;
   std::vector<Inst> insts_;
+  struct SmemWord { V base; u32 lane; V load, value; };
+  std::vector<SmemWord> smem_;
   std::vector<Block> blocks_;
   std::vector<MdDef> mds_;
   std::vector<std::pair<std::string, std::vector<Md>>> named_;

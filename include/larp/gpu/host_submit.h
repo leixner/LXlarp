@@ -80,6 +80,7 @@ struct SubmitCalls {
   bool (*order)(Host& host, usize queue, u64 value, usize why) = nullptr;
   void (*sends_signal)(Host& host, std::array<u64, 2>& submitted, bool late) = nullptr;
   bool (*has_flights)(Host& host, usize of, u64 floor) = nullptr;
+  bool (*one_queue)() = nullptr;
   std::expected<std::pair<std::vector<u64>, u64>, WinError> (*send_groups)(
       Host& host, std::array<u64, 2>& submitted, usize queue, std::span<ID3D12CommandList* const> lists,
       std::span<const usize> ends) = nullptr;

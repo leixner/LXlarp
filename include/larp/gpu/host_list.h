@@ -18,6 +18,8 @@
 // The list's making is host_lists.h's (Host::new_list, gpu-host-15a): such a list owns `list` and `list7`.
 #pragma once
 
+#include "larp/gpu/async_lane.h"
+
 #include <array>
 #include <atomic>
 #include <expected>
@@ -127,8 +129,9 @@ struct ScratchPlace {
 struct HostList {
   // The host command list and the same as ID3D12GraphicsCommandList7: references the list holds where
   // owns_list (Host::new_list, host_lists.h), released first at its end (the Rust's field order); else borrowed.
-  ID3D12GraphicsCommandList* list = nullptr;
-  ID3D12GraphicsCommandList7* list7 = nullptr;
+  mutable ID3D12GraphicsCommandList* list = nullptr;
+  mutable ID3D12GraphicsCommandList7* list7 = nullptr;
+  mutable std::shared_ptr<async_lane::Recording> recording;
 
   bool owns_list = false;
 

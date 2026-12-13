@@ -161,7 +161,12 @@ void Lower::smem(const ir::Inst& inst, resource::Site site) {
       const V u = s_.m.undef(s_.t.i32);
       const V al = s_.m.i32_const(4);
       const V r = s_.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s_.t.res_ret, 139, {h, a, u, mask, al});
-      for (u32 j = 0; j < n; ++j) put(k + j, as_int(s_.m.extract(b, r, j)));
+      for (u32 j = 0; j < n; ++j) {
+        const V value = s_.m.extract(b, r, j);
+        if (!wide && count > 1 && shift && (emit::shader_opt() & kOptDynamicSmem))
+          s_.m.note_smem(addr, k, r, value);
+        put(k + j, as_int(value));
+      }
       k += n;
     }
   };
@@ -216,6 +221,46 @@ void Lower::smem(const ir::Inst& inst, resource::Site site) {
   if (const auto tc = cbv ? cbv : table_constants(src)) {
     const auto [h, at] = *tc;
     if (!cbv) note_constants(src, end);
+    if ((emit::shader_opt() & kOptPages) && x_.options.table_bounds && !cbv && (count == 8 || count == 16) &&
+        constant && *constant % 16 == 0 && end && *end <= constant_pages::kStep &&
+        src.kind == resource::Source::Loaded && table_place(src) &&
+        std::ranges::find(x_.res.waterfall.loads, src.load) == x_.res.waterfall.loads.end()) {
+      // Top byte combines the heap flag, page tag and six unused bits.
+      static_assert(constant_pages::kRows == (1u << 11) && constant_pages::kCount == (1u << 13));
+      const V entry = heap_index(src.load, src.first, false);
+      const auto k32 = [&](u32 v) { return s_.m.i32_const(v); };
+      const V tag = s_.m.bin(c, Bin::LShr, entry, k32(24));
+      const V tagged = s_.m.cmp(c, pred::kEq, tag, k32(0xc0));
+      const usize fast = s_.m.new_block();
+      const usize slow = s_.m.new_block();
+      const usize join = s_.m.new_block();
+      s_.m.terminate(c, Term::cond_br(tagged, fast, slow));
+      const V page = s_.m.bin(fast, Bin::And, s_.m.bin(fast, Bin::LShr, entry, k32(11)), k32(constant_pages::kCount - 1));
+      const V index = s_.m.bin(fast, Bin::Add, page, k32(shader::heap_view_slot() + constant_pages::kFirst));
+      const V bias = s_.m.bin(fast, Bin::And, entry, k32(constant_pages::kRows - 1));
+      const V page_handle = s_.heap_handle(fast, index, false, false, {13, constant_pages::kWidth});
+      std::array<V, 16> cached{}, raw_values{};
+      for (u32 k = 0; k < count; k += 4) {
+        const u32 row = (*constant >> 4) + k / 4;
+        const V ri = s_.m.bin(fast, Bin::Add, bias, k32(row));
+        const V cb = s_.op(fast, "cbufferLoadLegacy.i32", Attr::ReadOnly, s_.t.cbuf_ret, 59, {page_handle, ri});
+        const V raw = s_.table_row(slow, h, at, row);
+        for (u32 j = 0; j < 4; ++j) {
+          cached[k + j] = s_.m.extract(fast, cb, j);
+          const V f = s_.m.extract(slow, raw, j);
+          raw_values[k + j] = s_.m.cast(slow, bitcode::Cast::Bitcast, f, s_.t.i32);
+        }
+      }
+      s_.m.terminate(fast, Term::br(join));
+      s_.m.terminate(slow, Term::br(join));
+      cur_ = join;
+      for (u32 k = 0; k < count; ++k) {
+        const V val = s_.m.phi(join, s_.t.i32);
+        s_.m.set_phi(val, {{cached[k], fast}, {raw_values[k], slow}});
+        write(inst, ir::Reg::s(static_cast<u8>(code + static_cast<u8>(k))), val, std::nullopt);
+      }
+      return;
+    }
     std::map<u32, V> rows;
     for (u32 k = 0; k < count; ++k) {
       V x{};

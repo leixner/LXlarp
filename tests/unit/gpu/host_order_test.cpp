@@ -137,10 +137,49 @@ TEST(gpu_host_order_graphics_send_behind_named_flight) {
   let_go(host);
 }
 
+TEST(gpu_host_order_send_fence_skips_covered_work) {
+  const Saved saved;
+  stand_tables();
+  ho::Host host;
+  fake_host(host);
+  host.signalled[1].store(10);
+  {
+    const std::lock_guard lock(ho::line_mutex());
+    for (u64 i = 1; i <= 9; ++i) {
+      ho::Flight f;
+      f.queue = i % 2;
+      f.fence = i;
+      ho::line_locked().line.emplace_back(std::move(f));
+    }
+  }
+  for (u64 done = 0; done <= 10; ++done) {
+    g_completed = done;
+    for (u64 waited = 0; waited <= 10; ++waited) {
+      host.waited.value[0] = waited;
+      u64 expected = 0;
+      (void)ho::flights(host, 1, 0, [&](std::span<const ho::FlightAt> line, u64 previous) {
+        for (const auto& f : line)
+          if (f.fence > previous) expected = f.fence;
+      });
+      CHECK(ho::send_fence(host) == expected);
+      CHECK(ho::has_unwaited_flights(host, 1, 0) == (done < 10 && waited < 10));
+      CHECK(!ho::has_unwaited_flights(host, 1, 10));
+    }
+  }
+  g_completed = 2;
+  host.waited.value[0] = 3;
+  g_log.clear();
+  ho::graphics_send(host, 1, {});
+  CHECK(host.sends_made.load() && host.waited.value[0] == 9);
+  CHECK(g_log == "completed 5\ncompleted 5\nwait 2 5 9\nbehind 0 2\n");
+  let_go(host);
+}
+
 TEST(gpu_host_order_fill_hooks) {
   const ho::RelayCalls relay = ho::relay_calls();
   const ho::RelayLandCalls land = ho::relay_land_calls();
   ho::fill_order_hooks();
+  CHECK(ho::relay_calls().send_fence == &ho::send_fence);
   CHECK(ho::relay_calls().order != relay.order && ho::relay_calls().flights != relay.flights);
   CHECK(ho::relay_land_calls().signal != land.signal);
   CHECK(ho::relay_calls().own_pair == relay.own_pair && ho::relay_land_calls().phase == land.phase);

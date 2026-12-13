@@ -103,6 +103,7 @@ struct TranslationOptions {
   bool wide_smem = false;
   bool compact_half = false;
   bool fixed_cbv = false;  // Promote only fixed-offset table loads.
+  bool direct_words = false;  // Put fixed descriptor entries in user data.
 };
 void set_host_native_f16(bool supported) noexcept;
 [[nodiscard]] TranslationOptions translation_options();
@@ -153,6 +154,38 @@ inline constexpr u32 kDefaultLoopLimit = u32{1} << 20;
 // The pass bits of bitcode/opt.rs (the passes: src/shader/emit/opt.cpp, bitcode::opt has the same bits).
 inline constexpr u32 kOptDead = 1, kOptFold = 2, kOptReuse = 4, kOptFacts = 8, kOptLoads = 16, kOptFirst = 32,
                      kOptFixed = 64;
+// LARP_SHADER_OPT=fuse opts into repeated-branch fusion alongside the normal passes.
+inline constexpr u32 kOptFuse = 128;
+// LARP_SHADER_OPT=guards also shares predicates across nested selections.
+inline constexpr u32 kOptGuards = 256;
+// LARP_SHADER_OPT=sift searches smaller decision diagrams for large pixel masks.
+inline constexpr u32 kOptSift = 512;
+// Alternate private exchange slots inside a single 64-thread compute block.
+inline constexpr u32 kOptPing = 1024;
+inline constexpr u32 kOptDirectWords = 2048;
+inline constexpr u32 kOptZeroPair = 4096;
+// Unsigned maximum preserves the unshifted byte offset on overflow.
+inline constexpr u32 kOptAddress = 8192;
+inline constexpr u32 kOptLoopTables = 16384;
+inline constexpr u32 kOptDynamicSmem = 32768;
+inline constexpr u32 kOptDefer = 65536;
+inline constexpr u32 kOptPages = 131072;
+inline constexpr u32 kOptWaves = 262144;
+
+// Two overlapping 32 KiB halves allow a fixed read up to 32 KiB from any
+// aligned base in the first half. Only publish complete 64 KiB views.
+namespace constant_pages {
+inline constexpr u32 kFirst = 2, kCount = 8192, kStep = 32768, kWidth = 2 * kStep;
+inline constexpr u32 kTag = 1u << 30, kRows = kStep / 16;
+constexpr u32 count(u64 bytes) noexcept {
+  if (bytes < kWidth) return 0;
+  const u64 n = 1 + (bytes - kWidth) / kStep;
+  return n > kCount ? kCount : static_cast<u32>(n);
+}
+constexpr u32 mark(u32 units, u32 pages) noexcept {
+  return units / kRows < pages ? units | kTag : units;
+}
+}  // namespace constant_pages
 inline constexpr u32 kOptAll = kOptDead | kOptFold | kOptReuse | kOptFacts | kOptLoads | kOptFixed | kOptFirst;
 // LARP_SHADER_OPT's value; every pass when it is unset or unreadable.
 [[nodiscard]] u32 parse_shader_opt(std::optional<std::string_view> value) noexcept;

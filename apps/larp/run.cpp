@@ -346,6 +346,8 @@ int run(const RunArgs& args) {
   // LARP_CORES, before the layer or the placement reads its variables.
   say("flavor         amd: the GPU and shader code of the AMD line, the AMD placement and options");
   amd::start_options(settings_path);
+#elif defined(LARP_CPP_AMD)
+  say("flavor         amd: C++ GPU and shader layer, AMD thread placement");
 #endif
   const Result<Path> images = cfg->cache_subdir("images");
   const Result<Path> shaders = cfg->cache_subdir("shaders");

@@ -323,6 +323,7 @@ target_sources(larp_gpu PRIVATE src/gpu/host_cardwork.cpp src/gpu/host_cardwork_
 target_sources(larp_gpu PRIVATE src/gpu/host_relay.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_relay_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_relayback.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_relayback_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_relayland.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_relayland_win.cpp>)
+target_sources(larp_gpu PRIVATE $<$<PLATFORM_ID:Windows>:src/gpu/async_lane_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_order.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_order_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_execute.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_execute_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/pix_events.cpp src/gpu/host_pix.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_pix_win.cpp>)
@@ -334,7 +335,8 @@ target_sources(larp_gpu PRIVATE src/gpu/host_land.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_lists.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/host_lists_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/host_sends.cpp
-  $<$<PLATFORM_ID:Windows>:src/gpu/host_sends_win.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/gpu/host_sends_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/gpu/scatter_win.cpp>)
 target_sources(larp_gpu PRIVATE $<$<PLATFORM_ID:Windows>:src/gpu/i18n_wiring_win.cpp>)
 target_sources(larp_gpu PRIVATE src/gpu/meter_wiring.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/meter_wiring_win.cpp>)
@@ -716,6 +718,8 @@ if(LARP_TESTS)
   if(WIN32)
     add_executable(shader_index tools/shader_index.cpp)
     target_link_libraries(shader_index PRIVATE larp_shader)
+    add_executable(pipeline_index EXCLUDE_FROM_ALL tools/pipeline_index.cpp)
+    target_link_libraries(pipeline_index PRIVATE larp_gpu larp_shader larp_hle larp_game larp_loader larp_pe larp_pipeline larp_formats larp_core Zydis)
     find_program(LARP_DXC dxc)
     if(LARP_DXC)
       add_custom_command(OUTPUT minmax.dxil minmax.asm
@@ -1633,6 +1637,15 @@ if(LARP_TESTS)
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=gpu-host-submit -DARGS=2000
     -DOUT=${PROJECT_BINARY_DIR}/gpu_host_submit_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/gpu_host_submit_golden.txt
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+  # These four references encode two distinct host queues. Exercise the
+  # shared route separately in a fresh process because routing is cached.
+  set_tests_properties(refdiff_gpu_queues_slotfree refdiff_gpu_host_order refdiff_gpu_host_pix
+    refdiff_gpu_host_submit PROPERTIES ENVIRONMENT "LARP_ONE_QUEUE=0")
+  add_test(NAME gpu_shared_route COMMAND larp_unit gpu_queues_one_queue_flag_trims_unicode_white_space --exact)
+  add_test(NAME gpu_shared_events COMMAND larp_unit gpu_host_pix_queue_events --exact)
+  add_test(NAME gpu_shared_submit COMMAND larp_unit gpu_host_submit_single_queue_preserves_fences --exact)
+  set_tests_properties(gpu_shared_route gpu_shared_events gpu_shared_submit
+    PROPERTIES ENVIRONMENT "LARP_ONE_QUEUE=1;LARP_TEST_SHARED_ROUTE=1")
   # host.rs's landing of what flights did: late_line's texts, declared_writes, hand_back, relay_hand_back,
   # read_backs (tools/refdiff_gpu_host_late.cpp), 2,000 of 30,000.
   target_sources(refdiff PRIVATE tools/refdiff_gpu_host_late.cpp)

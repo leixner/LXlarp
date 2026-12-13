@@ -62,19 +62,15 @@ if(LARP_RUST_GPU)
   endif()
 endif()
 
-# The C++ port follows the released layer, not the AMD line's (G13).
-if(LARP_CPP_GPU AND LARP_RUST_SRC STREQUAL "amd")
-  message(STATUS "LARP_CPP_GPU: the C++ GPU layer has no AMD flavor yet (LARP_RUST_SRC=amd): off, the Rust layer only")
-  set(LARP_CPP_GPU OFF)
-endif()
-# LARP_CPP_GPU without LARP_RUST_GPU: the C++ layer alone, no Rust library and no cargo (cmake/NativeRuntime.cmake,
-# the end of this file).
-
-# The AMD flavor is the AMD line's layer and the C++ that goes with it, or nothing.
-if(LARP_RUST_SRC STREQUAL "amd")
-  if(NOT LARP_RUST_GPU)
-    message(FATAL_ERROR "LARP_RUST_SRC=amd: the AMD flavor needs the Rust GPU layer (LARP_RUST_GPU, MSVC on Windows, cargo)")
+# Native AMD uses the C++ renderer with AMD placement and device checks.
+# Only the legacy AMD backend provides the extra settings and callbacks.
+if(LARP_RUST_SRC STREQUAL "amd" AND NOT LARP_RUST_GPU)
+  if(NOT LARP_CPP_GPU)
+    message(FATAL_ERROR "The AMD flavor requires a GPU layer")
   endif()
+  target_compile_definitions(larp_core PUBLIC LARP_CPP_AMD)
+elseif(LARP_RUST_SRC STREQUAL "amd")
+  set(LARP_CPP_GPU OFF)
   # Every library, tool and test (all link larp_core): include/larp/core/flavor.h.
   target_compile_definitions(larp_core PUBLIC LARP_FLAVOR_AMD)
   # Its start options of the settings file (apps/larp/flavor_amd.h).

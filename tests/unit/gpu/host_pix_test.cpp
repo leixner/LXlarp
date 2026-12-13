@@ -13,6 +13,7 @@
 
 #include "check.h"
 #include "larp/gpu/queue.h"
+#include "larp/gpu/queues.h"
 
 using namespace larp;
 namespace gp = larp::gpu;
@@ -80,11 +81,16 @@ TEST(gpu_host_pix_queue_events) {
   ho::Host host;
   host.queues = {reinterpret_cast<void*>(usize{2}), reinterpret_cast<void*>(usize{3})};
   g_ops.clear();
-  CHECK(ho::queue_pix_begin_event(host, 2, 7, "ab") == BeginOutcome::Pushed);  // compute: queue 3, "ab" + NUL
-  CHECK(ho::queue_pix_begin_event(host, 0, 7, std::string_view("a\0b", 3)) == BeginOutcome::Pushed);
+  CHECK(ho::queue_pix_begin_event(host, 2, 7, "ab") == BeginOutcome::Pushed);  // compute, "ab" + NUL
+  CHECK(ho::queue_pix_begin_event(host, 0, 8, std::string_view("a\0b", 3)) == BeginOutcome::Pushed);
   ho::queue_pix_end_event(host, 2, 7);
-  ho::queue_pix_drop_owner(host, 0, 7);
-  CHECK(g_ops == (Ops{{'B', "3 3"}, {'B', "2 3"}, {'E', "3"}, {'E', "2"}}));
+  ho::queue_pix_drop_owner(host, 0, 8);
+  if (gp::queues::one()) {
+    // On a shared queue, ending owner 7 closes and reopens owner 8.
+    CHECK(g_ops == (Ops{{'B', "2 3"}, {'B', "2 3"}, {'E', "2"}, {'E', "2"}, {'B', "2 3"}, {'E', "2"}}));
+  } else {
+    CHECK(g_ops == (Ops{{'B', "3 3"}, {'B', "2 3"}, {'E', "3"}, {'E', "2"}}));
+  }
   CHECK(ho::queue_pix_events(0).entries().empty() && ho::queue_pix_events(1).entries().empty());
   host.queues = {};
   ho::set_pix_queue_calls(saved);

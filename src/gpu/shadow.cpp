@@ -14,16 +14,20 @@
 namespace larp::gpu::shadow {
 
 std::vector<Range> joined(std::vector<Range> ranges) {
+  if (ranges.size() < 2) return ranges;
   std::sort(ranges.begin(), ranges.end());
-  std::vector<Range> out;
-  out.reserve(ranges.size());
-  for (const auto& [from, to] : ranges) {
-    if (!out.empty() && from <= out.back().second)
-      out.back().second = std::max(out.back().second, to);
+  // Compact in the caller's storage. The next output never passes the input.
+  usize used = 1;
+  for (usize i = 1; i < ranges.size(); ++i) {
+    const auto [from, to] = ranges[i];
+    auto& end = ranges[used - 1].second;
+    if (from <= end)
+      end = std::max(end, to);
     else
-      out.emplace_back(from, to);
+      ranges[used++] = {from, to};
   }
-  return out;
+  ranges.resize(used);
+  return ranges;
 }
 
 std::vector<Range> outside(usize from, usize to, std::vector<Range> skip) {

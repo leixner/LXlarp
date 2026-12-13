@@ -123,6 +123,11 @@ struct Tables {
   u32 wide_recip[kModels * 16];
 #endif
   u8 rank1[256];
+  // BC1's four 2-bit codes per quad in raster position, and the initial
+  // history for references before block zero.
+  u32 quad1[256];
+  std::array<u64, kHistory> ep1{};
+  std::array<u32, kHistory> ix1{};
   u8 rank3a[64];
   u8 rank3c[256];
   u8 rank4[64];
@@ -891,8 +896,64 @@ Result<void> decode_plain(const u8* records, usize stride, u8* out, usize block_
   return {};
 }
 
+// Six byte lanes hold RGB565 twice. Mask both operands before adding:
+// even the widest lane sums to at most 126, so carries stay inside it.
+constexpr u64 kRgb565Pair = 0x1f3f1f1f3f1full;
+
+void prepare_bc1(Tables& t) noexcept {
+  for (usize i = 0; i < 256; ++i) {
+    const u32 v = t.rank1[i];
+    t.quad1[i] = (v & 15u) | ((v & 240u) << 4);
+  }
+  for (usize i = 0; i < kDictionary; ++i) {
+    const Plain& p = t.bc1[i];
+    const usize slot = kHistory - 1 - i;
+    u64 ep = 0;
+    u32 ix = 0;
+    for (usize j = 0; j < 6; ++j) ep |= u64{p.ep[j]} << (8 * j);
+    for (usize j = 0; j < 16; ++j) ix |= u32{p.ix[j] & 3u} << (2 * j);
+    t.ep1[slot] = ep & kRgb565Pair;
+    t.ix1[slot] = ix;
+  }
+}
+
+// Same reconstruction as decode_plain for BC1. Dictionary entry 0
+// precedes the first block, then each new block replaces the oldest
+// slot. The byte distance can only address the preceding 255 slots.
+void decode_packed_bc1(const u8* records, u8* out, usize blocks, const Tables& t) noexcept {
+  auto eps = t.ep1;
+  auto indices = t.ix1;
+  for (usize i = 0; i < blocks; ++i, records += 12, out += 8) {
+    const Refs refs = references(records, false);
+    const u64 ep_ref = refs.ep ? eps[(i - refs.ep) % kHistory] : 0;
+    const u32 ix_ref = refs.ix ? indices[(i - refs.ix) % kHistory] : 0;
+
+    // Bytes 8 and 9 are inside the record and disappear under the mask.
+    u64 raw;
+    std::memcpy(&raw, records + 2, sizeof raw);
+    const u64 sign = (raw & 0x010101010101ull) * 255u;
+    const u64 residual = ((raw >> 1) ^ sign) & kRgb565Pair;
+    const u64 ep = (ep_ref + residual) & kRgb565Pair;
+    eps[i % kHistory] = ep;
+    const auto rgb = [](u64 x) {
+      return static_cast<u32>(((x & 31u) << 11) | ((x >> 3) & 0x7e0u) | ((x >> 16) & 31u));
+    };
+    store_le32(out, rgb(ep) | (rgb(ep >> 24) << 16));
+
+    const u32 ix = t.quad1[records[8]] | (t.quad1[records[9]] << 4) |
+                   (t.quad1[records[10]] << 16) | (t.quad1[records[11]] << 20);
+    // Sixteen independent additions modulo four. Only low bits can
+    // generate a carry. Map 0,1,2,3 to 0,2,3,1 for the final BC1 codes.
+    constexpr u32 low = 0x55555555u;
+    const u32 v = ix ^ ix_ref ^ ((ix & ix_ref & low) << 1);
+    indices[i % kHistory] = v;
+    const u32 hi = (v >> 1) & low;
+    store_le32(out + 4, hi | (((v & low) ^ hi) << 1));
+  }
+}
+
 // 4-bit zigzag (0, -1, 1, -2, ...) as i16.
-i16 zigzag4(u32 u) noexcept {
+constexpr i16 zigzag4(u32 u) noexcept {
   const i32 h = static_cast<i32>(u >> 1);
   return static_cast<i16>((u & 1u) != 0 ? ~h : h);
 }
@@ -902,7 +963,7 @@ struct NibblePair {
 };
 
 // A byte's even and odd bits as two zigzag-coded 4-bit residuals.
-NibblePair nibbles(u8 b, bool odd_first) noexcept {
+constexpr NibblePair nibbles(u8 b, bool odd_first) noexcept {
   u32 even = 0;
   u32 odd = 0;
   for (u32 k = 0; k < 4; ++k) {
@@ -1098,8 +1159,63 @@ std::array<u8, 4> bc7_precision(u16 ctrl) noexcept {
   return true;
 }
 
+// Mode 4 has a single anchor at pixel zero. Keep the signed indices
+// in history for cross-mode references, packing only the output bits.
+template <unsigned Width>
+u64 mode4_indices(const u8* s, const Bc7Ix& ref, Bc7Ix& ix) noexcept {
+  constexpr usize set = Width == 3 ? 0 : 1;
+  constexpr unsigned mask = (1u << Width) - 1;
+  static constexpr auto pairs = [] {
+    std::array<NibblePair, 256> table{};
+    for (usize i = 0; i < table.size(); ++i) table[i] = nibbles(static_cast<u8>(i), true);
+    return table;
+  }();
+  ix.bits[set] = Width;
+  u64 full = 0;
+  for (usize i = 0; i < 8; ++i) {
+    // Secondary indices skip bytes 18 and 19. The last pair of
+    // bytes in both streams stores even bits first.
+    const usize offset = set == 0 ? 22 : (i < 6 ? 12 : 14);
+    const auto pair = pairs[s[offset + i]];
+    for (usize h = 0; h < 2; ++h) {
+      const usize p = 2 * i + h;
+      const i16 v = add_index(pair.v[i < 6 ? h : 1 - h], Width, ref.ix[set][p], ref.bits[set]);
+      ix.ix[set][p] = v;
+      full |= (static_cast<u64>(v) & mask) << (Width * p);
+    }
+  }
+  return (full & (mask >> 1)) | ((full & ~u64{mask}) >> 1);
+}
+
+void decode_mode4(const u8* s, u16 ctrl, const Bc7Ep& ref, const Bc7Ix& rx,
+                  Bc7Entry& entry, u8* out) noexcept {
+  entry = {};
+  entry.ep.ctrl = ctrl;
+  const usize rot = (ctrl >> 3) & 3u;
+  usize order[4] = {0, 1, 2, 3};
+  if (rot) std::swap(order[3], order[rot - 1]);
+  u64 lo = 16u | ((ctrl & 56u) << 2);
+  for (usize ch = 0; ch < 4; ++ch) {
+    const unsigned width = ch == 3 ? 6 : 5;
+    const unsigned shift = 16 - width;
+    for (usize e = 0; e < 2; ++e) {
+      const usize c = 2 * order[ch] + e;
+      const u32 v = s[4 + c];
+      const u32 delta = (v >> 1) ^ (0u - (v & 1u));
+      const u32 field = ((ref.rows[0][c] >> shift) + delta) & ((1u << width) - 1);
+      entry.ep.rows[0][c] = static_cast<u16>(field << shift);
+      lo |= u64{field} << (8 + 10 * ch + width * e);
+    }
+  }
+  // 8 header + 42 endpoint bits, then 31 secondary and 47 primary bits.
+  const u64 secondary = mode4_indices<2>(s, rx, entry.ix);
+  const u64 primary = mode4_indices<3>(s, rx, entry.ix);
+  store_le64(out, lo | (secondary << 50));
+  store_le64(out + 8, (secondary >> 14) | (primary << 17));
+}
+
 Result<void> decode_bc7(const u8* records, usize stride, u8* out, usize blocks,
-                        const Tables& t) noexcept {
+                        const Tables& t, bool packed) noexcept {
   static constexpr usize kOffsets[2][4] = {{22, 24, 26, 28}, {12, 14, 16, 20}};
   const auto history = alloc_zeroed<Bc7Entry>(kHistory);
   if (!history) return err(Errc::OutOfMemory);
@@ -1111,6 +1227,13 @@ Result<void> decode_bc7(const u8* records, usize stride, u8* out, usize blocks,
     const u16 ctrl = t.ctrl7[code];
     if (ctrl == 0) {
       return err(Errc::Malformed);  // "unused BC7 control code"
+    }
+    if (packed && (ctrl & ~56u) == 0x44u) {
+      // Neither byte distance can alias the current slot in the 256-entry ring.
+      const auto& base = pick(i, refs.ep, history.get(), t.bc7, zero).ep;
+      const auto& indices = pick(i, refs.ix, history.get(), t.bc7, zero).ix;
+      decode_mode4(s, ctrl, base, indices, history[i % kHistory], out + i * 16);
+      continue;
     }
     const usize mode = ctrl & 7u;
     const usize subsets = (ctrl & 0xffu) >> 6;
@@ -1496,6 +1619,7 @@ Result<Tables*> parse_with(std::span<const u8> blob, bool old_bc7) noexcept {
   r.bytes(t->rank5, sizeof t->rank5);
   for (usize k = 0; k < 512; ++k) t->ctrl7[k] = r.get16();
   read_plain(r, t->bc1, 6, 16);
+  prepare_bc1(*t);
   read_plain(r, t->bc3, 8, 32);
   read_plain(r, t->bc4, 2, 16);
   read_plain(r, t->bc5, 4, 32);
@@ -1618,10 +1742,11 @@ Result<void> decode(u8 bc, std::span<const u8> src, std::span<u8> dst,
   const ScratchTrim trim{scratch};
   // All lanes are decoded before any block is written: a lane failure
   // leaves dst untouched.
+  const int lane_mode = g_lanes.load(std::memory_order_relaxed);
   bool wide = false;
 #if defined(LARP_BCPACK_AVX2)
   static const bool avx2 = cpu::features().avx2;
-  wide = avx2 && g_lanes.load(std::memory_order_relaxed) != 0;
+  wide = avx2 && lane_mode != 0;
 #endif
   const Result<void> lanes_r =
 #if defined(LARP_BCPACK_AVX2)
@@ -1632,8 +1757,18 @@ Result<void> decode(u8 bc, std::span<const u8> src, std::span<u8> dst,
   if (!lanes_r) return std::unexpected(lanes_r.error());
   const u8* rec = scratch.bytes.get();
   u8* out = dst.data();
+  static const bool enabled = [] {
+    const char* v = std::getenv("LARP_BCPACK_PACKED");
+    return v && v[0] == '1' && v[1] == 0;
+  }();
+  const bool packed = std::endian::native == std::endian::little &&
+                      (lane_mode > 0 || (lane_mode != 0 && enabled));
   switch (bc) {
     case 1:
+      if (packed) {
+        decode_packed_bc1(rec, out, blocks, t);
+        return {};
+      }
       return decode_plain(rec, stride, out, block_size, blocks, t.bc1, kBc1, bc1_residual,
                           bc1_pack, t);
     case 3:
@@ -1648,7 +1783,7 @@ Result<void> decode(u8 bc, std::span<const u8> src, std::span<u8> dst,
     case 6:
       return decode_bc6(rec, stride, out, blocks, t.bc6);
     default:
-      return decode_bc7(rec, stride, out, blocks, t);
+      return decode_bc7(rec, stride, out, blocks, t, packed);
   }
 }
 

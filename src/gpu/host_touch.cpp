@@ -43,7 +43,7 @@ void set_touch_calls(const TouchCalls& calls) noexcept {
 TouchCalls real_touch_calls() noexcept {
   TouchCalls r;
   r.joined = [](std::vector<std::pair<usize, usize>> ranges) { return shadow::joined(std::move(ranges)); };
-  r.unordered = [](usize queue, std::array<u64, 3> pairs) { queues::unordered(queue, pairs); };
+  r.unordered = queues::unordered;
   return r;
 }
 
@@ -58,10 +58,13 @@ Touch Touch::of(std::span<const list::HostList* const> runs, std::span<const usi
     t.rt_write |= list->rt_write.load(std::memory_order_relaxed);
     {
       const std::lock_guard lock(list->named_mu);
+      if (t.textures.empty() && !list->named.empty()) t.textures.reserve(list->named.size());
       for (const auto& [k, n] : list->named) use_of(t.textures, k).write |= n.write;
     }
     {
       const std::lock_guard lock(list->deferred_mu);
+      const usize held = list->deferred.copies_held.size();
+      if (t.held.empty() && held != 0) t.held.reserve(held);
       for (const Step& step : list->deferred.copies) {
         switch (step.kind) {
           case Step::Kind::Refresh:
@@ -126,7 +129,13 @@ FlightTouch FlightTouch::pending(list::PreludeNotes noted, u64 from) {
 
 // ---- the order between the host queues ----
 
-Shared meet(const Touch& a, const Touch& b) {
+namespace {
+
+// With no diagnostic consumer, the first ordering hazard suffices. Looking
+// up the smaller texture set in the larger is symmetric even for brackets.
+template <bool count_pairs>
+Shared compare_touches(const Touch& a, const Touch& b) {
+  if (a.textures.size() > b.textures.size()) return compare_touches<count_pairs>(b, a);
   Shared s;
   for (const auto& [k, u] : a.textures) {
     const auto it = b.textures.find(k);
@@ -138,6 +147,9 @@ Shared meet(const Touch& a, const Touch& b) {
     } else if (u.bracket || v.bracket) {
       s.order = true;
     }
+    if constexpr (!count_pairs) {
+      if (s.order) return s;
+    }
   }
   const std::array<std::pair<const Touch*, const Touch*>, 2> ways{{{&a, &b}, {&b, &a}}};
   for (const auto& [x, y] : ways) {
@@ -145,8 +157,12 @@ Shared meet(const Touch& a, const Touch& b) {
       if (ranges_in(y->reads, k, w) || ranges_in(y->writes, k, w)) {
         s.order = true;
         s.ranges = true;
+        if constexpr (!count_pairs) return s;
       }
       if (ranges_in(y->steps, k, w) || y->card.contains(k) || y->fills.contains(k)) s.order = true;
+      if constexpr (!count_pairs) {
+        if (s.order) return s;
+      }
     }
     if (std::ranges::any_of(x->fills, [&](usize k) { return y->card.contains(k); })) s.order = true;
   }
@@ -155,10 +171,16 @@ Shared meet(const Touch& a, const Touch& b) {
   // the other (upstream #5507: built or copied structures traversed meanwhile on the other queue hung the card);
   // reads together, and other compute, still overlap.
   if ((a.rt_write && (b.rt_read || b.rt_write)) || (b.rt_write && a.rt_read)) s.order = true;
-  s.held = std::ranges::any_of(a.held, [&](usize k) { return b.names(k); }) ||
-           std::ranges::any_of(b.held, [&](usize k) { return a.names(k); });
+  if constexpr (count_pairs) {
+    s.held = std::ranges::any_of(a.held, [&](usize k) { return b.names(k); }) ||
+             std::ranges::any_of(b.held, [&](usize k) { return a.names(k); });
+  }
   return s;
 }
+
+}  // namespace
+
+Shared meet(const Touch& a, const Touch& b) { return compare_touches<true>(a, b); }
 
 u32 untold(const Touch& t, const Touch& newest) {
   u32 n = 0;
@@ -183,20 +205,31 @@ std::pair<u64, std::optional<Untold>> across(usize queue, const Touch& t, std::s
   std::array<u64, 3> pairs{};
   u64 latest = 0;
   std::array<u32, 2> found{};
-  for (const FlightAt& f : flights) {
+  // Fences are in submission order. The newest conflict subsumes earlier
+  // waits. Still total every bracket and preserve full diagnostic callbacks.
+  const bool count_pairs = c().unordered != queues::unordered;
+  bool ordered = false;
+  for (usize i = flights.size(); i > 0; --i) {
+    const FlightAt& f = flights[i - 1];
     if (f.touch == nullptr) {
-      shared = f.fence;
+      if (!ordered) shared = f.fence;
+      ordered = true;
       continue;
     }
-    const Shared s = meet(t, *f.touch);
-    if (s.order) shared = f.fence;
-    pairs[0] += s.textures ? 1 : 0;
-    pairs[1] += s.ranges ? 1 : 0;
-    pairs[2] += s.held ? 1 : 0;
+    if (count_pairs || !ordered) {
+      const Shared s = count_pairs ? meet(t, *f.touch) : compare_touches<false>(t, *f.touch);
+      if (s.order && !ordered) {
+        shared = f.fence;
+        ordered = true;
+      }
+      pairs[0] += s.textures ? 1 : 0;
+      pairs[1] += s.ranges ? 1 : 0;
+      pairs[2] += s.held ? 1 : 0;
+    }
     if (f.fence > waited) {
       const u32 n = bracketed(t, *f.touch, floor);
       if (n > 0) {
-        latest = f.fence;
+        if (latest == 0) latest = f.fence;
         found[1] += n;
       }
     }

@@ -5,6 +5,7 @@
 
 #include "lower_impl.h"
 #include "larp/shader/emit/compact_half.h"
+#include "larp/shader/emit/mask_sift.h"
 
 #include <bit>
 #include <cmath>
@@ -576,7 +577,54 @@ V Lower::legacy_mul(const ir::Inst& inst, V a, V b) {
 // the structurisation has it once that table is full.
 V Lower::boolean(structure::Bool b, usize at) {
   const structure::Structured& st = x_.st;
-  if (const std::optional<Bool> r = reordered_.import(st.bools, b)) return lowered(*r, true, at);
+  if (const std::optional<Bool> r = reordered_.import(st.bools, b)) {
+    if (s_.pixel && r->id >= 48 && sift_left_ && (emit::shader_opt() & kOptSift)) {
+      const auto key = std::tuple{at, true, *r};
+      if (const auto hit = bools_.find(key); hit != bools_.end()) return hit->second;
+      // Rebuild only pure lane decisions over existing bits. Phi, quad and
+      // opaque mask lowering have additional work that must stay in order.
+      mask_sift::Plan plan;
+      std::map<u32, Atom> vars;
+      std::map<u32, u32> seen;
+      const auto gather = [&](auto&& self, Bool cur, usize depth) -> std::optional<u32> {
+        if (cur.id < 2) return cur.id;
+        if (depth >= 24 || seen.size() >= 384) return std::nullopt;
+        if (const auto hit = seen.find(cur.id); hit != seen.end()) return hit->second;
+        const auto node = reordered_.node(cur);
+        if (!node) return std::nullopt;
+        const auto [test, lo, hi] = *node;
+        if (test.kind != Atom::Lane && test.kind != Atom::Uniform) return std::nullopt;
+        const u32 var = reordered_.rank(test);
+        vars.emplace(var, test);
+        if (vars.size() > 24) return std::nullopt;
+        const auto a = self(self, lo, depth + 1);
+        if (!a) return std::nullopt;
+        const auto z = self(self, hi, depth + 1);
+        if (!z) return std::nullopt;
+        const u32 id = static_cast<u32>(plan.nodes.size());
+        plan.nodes.push_back({var, *a, *z});
+        seen.emplace(cur.id, id);
+        return id;
+      };
+      if (const auto root = gather(gather, *r, 0); root && seen.size() >= 48) {
+        --sift_left_;
+        plan.root = *root;
+        plan.sift();
+        if ((plan.nodes.size() - 2) * 2 < seen.size()) {
+          std::vector<V> values{s_.m.bool_const(false), s_.m.bool_const(true)};
+          for (usize i = 2; i < plan.nodes.size(); ++i) {
+            const auto [var, lo, hi] = plan.nodes[i];
+            const V a = atom(vars.at(var), at);
+            values.push_back(lo == 0 && hi == 1 ? a : s_.m.select(at, a, values[hi], values[lo]));
+          }
+          const V result = values[plan.root];
+          bools_.emplace(key, result);
+          return result;
+        }
+      }
+    }
+    return lowered(*r, true, at);
+  }
   return lowered(b, false, at);
 }
 
@@ -687,6 +735,22 @@ std::optional<V> Lower::wave_base() {
   if (wave_base_) return wave_base_;
   const usize e = s_.entry;
   const bitcode::Ty i32t = s_.t.i32;
+  // A full group of one or two waves needs no counter. Elect the
+  // wave containing flat thread zero, regardless of physical lane order.
+  const u32 count = group_size(s_.threads);
+  if ((emit::shader_opt() & kOptWaves) && s_.wave_size == 32u && (count == 32 || count == 64)) {
+    const V zero = s_.m.i32_const(0);
+    if (count == 32) {
+      wave_base_ = zero;
+      return wave_base_;
+    }
+    const V flat = s_.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, {});
+    const V first = s_.m.cmp(e, pred::kEq, flat, zero);
+    const V lower = s_.op(e, "waveAnyTrue", Attr::NoUnwind, s_.t.i1, 113, {first});
+    s_.flags |= flags::kWaveOps;
+    wave_base_ = s_.m.select(e, lower, zero, s_.m.i32_const(32));
+    return wave_base_;
+  }
   const V lds = s_.lds();
   const V k = s_.m.i32_const(slot);
   V ptr = s_.m.element(e, lds, k);
@@ -735,11 +799,11 @@ V Lower::console_lane() {
 }
 
 // A group barrier with an LDS fence in `block`.
-void Lower::group_sync(usize block) {
+V Lower::group_sync(usize block) {
   meets_.push_back(ir_block(block));
   const V mode = s_.m.i32_const(kMeetingMode);
   const bitcode::Ty void_ = s_.t.void_;
-  s_.op(block, "barrier", Attr::NoDuplicate, void_, 80, {mode});
+  return s_.op(block, "barrier", Attr::NoDuplicate, void_, 80, {mode});
 }
 
 // The IR block whose lowering made DXIL block `block`: the block being lowered, or an
@@ -776,7 +840,27 @@ std::pair<V, V> Lower::exchange_halves(usize at, V mine) {
     return {lo, hi};
   }
   // the pair of dwords of this thread's console wave: its half's, then both
-  const V pair = exchange_pair(slot);
+  // Each dynamic entry to a straight-line block starts with a rendezvous.
+  // This protects the first write even on a loop back edge or after a
+  // predecessor with a different number of exchanges. Within the block
+  // the store barrier for exchange i+1 separates all reads of i from the
+  // next write to that pair at i+2. No other operation uses these words.
+  const V pair = [&]() -> V {
+    if (!alternating_base_) return exchange_pair(slot);
+    if (emit::shader_opt() & kOptWaves) {
+      auto& site = exchanges_[at];
+      if (site.pairs.empty()) site.fence = group_sync(at);
+      // A private definition per exchange lets the scheduler switch
+      // pairs without changing any shared literal. Folding removes it.
+      const u32 start = *alternating_base_ + (site.pairs.size() % 2 ? 2u : 0u);
+      const V slot_id = s_.m.bin(at, Bin::Add, s_.m.i32_const(start), s_.m.i32_const(0));
+      site.pairs.push_back(slot_id);
+      return slot_id;
+    }
+    const usize ordinal = exchanges_in_block_[at]++;
+    if (ordinal == 0) group_sync(at);
+    return s_.m.i32_const(*alternating_base_ + ((ordinal & 1) ? 2u : 0u));
+  }();
   const V cl = console_lane();
   const V five = s_.m.i32_const(5);
   const V half = s_.m.bin(at, Bin::LShr, cl, five);
@@ -791,8 +875,8 @@ std::pair<V, V> Lower::exchange_halves(usize at, V mine) {
   const V p1 = s_.m.element(at, lds, k1);
   const V lo = s_.m.load(at, p0);
   const V hi = s_.m.load(at, p1);
-  // the slots are written again only after every thread read them
-  group_sync(at);
+  // The ordinary pair is shared with other operations.
+  if (!alternating_base_) group_sync(at);
   return {lo, hi};
 }
 

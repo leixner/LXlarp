@@ -251,7 +251,7 @@ std::optional<Constants> table_constants(const HostList* list, const descriptor:
   // Fed in the card's memory: read where it is, at its offset in the heap view.
   if (heapfeed::holds(address, size)) {
     if (const ShadowRef shadow = memo.find(address, size, Asker::Constants); shadow && shadow->fed()) {
-      if (const std::optional<u32> units = host != nullptr ? host->heap_view(address, size) : std::nullopt) {
+      if (const std::optional<u32> units = host != nullptr ? host->heap_view(address, size, true) : std::nullopt) {
         shadow::Shadow::refresh(shadow, as_list(list), address, size, kAsk);
         if (h.host_constants_in_place != nullptr) h.host_constants_in_place();
         return Constants{Constants::Kind::InHeap, *units, nullptr, 0};

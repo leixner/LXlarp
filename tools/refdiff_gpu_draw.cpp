@@ -9,6 +9,7 @@
 // the scratch length and the HUD's projected scissors; the pass's picks taken
 // and put, and what they keep; the bits of the slots made readable (`Seen`)
 // over a list whose id, refreshes and texture writes change.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -398,7 +399,10 @@ void picks_case(Mix& m, std::string& out) {
       const auto it = picks.by_watch.find({a, b});
       if (it == picks.by_watch.end()) continue;
       out += std::format(" w{}{}", a, b);
-      for (const u32 s : it->second) out += std::format(",{}", s);
+      std::vector<u32> members;
+      picks.pages.at(a / dr::Picks::kPage).watches.at(it->second).append(members);
+      std::ranges::sort(members);
+      for (const u32 s : members) out += std::format(",{}", s);
     }
   }
   out += " |";

@@ -69,7 +69,7 @@
   std::optional<V> wave_base();  // 5384
   V console_thread();  // 5410
   V console_lane();  // 5426
-  void group_sync(usize block);  // 5444
+  V group_sync(usize block);  // 5444
   usize ir_block(usize block);  // 5453
   std::pair<V, V> exchange_halves(usize at, V mine);  // 5464
   V exchange_pair(u32 slot);  // 5505

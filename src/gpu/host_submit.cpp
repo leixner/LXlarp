@@ -4,6 +4,7 @@
 #include "larp/gpu/shadow_lookup.h"
 
 #include "larp/gpu/host_submit.h"
+#include "larp/gpu/async_route.h"
 
 #include <algorithm>
 #include <format>
@@ -108,6 +109,7 @@ SubmitCalls filled(const SubmitCalls& calls) {
   fill(r.order, real.order);
   fill(r.sends_signal, real.sends_signal);
   fill(r.has_flights, real.has_flights);
+  fill(r.one_queue, real.one_queue);
   fill(r.send_groups, real.send_groups);
   fill(r.send_lists, real.send_lists);
   fill(r.object_send, real.object_send);
@@ -274,12 +276,20 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // flight the title's value waits before it wait for. Otherwise it waits for compute flights only where a send or
   // the lists touch what they touch (graphics_send, graphics_lists). Compute lists go behind the graphics queue's
   // work they need, and no more (compute_lists).
-  if (queue == queues::kGraphics) k.order(host, queues::kGraphics, after[queues::kCompute], queues::kWhyTitle);
-  const u64 floor = k.title_ordered(host, queue, after);
+  // In one-queue mode even future title lists go through kGraphics. No
+  // other host queue can ask for the flight's Touch. Keep copy-queue
+  // waits, intra-list sync and all completion fences in their usual order.
+  const bool single = queue == queues::kGraphics && after[queues::kCompute] == 0 &&
+                      submitted[queues::kCompute] == 0 && k.one_queue();
+  if (!single && queue == queues::kGraphics)
+    k.order(host, queues::kGraphics, after[queues::kCompute], queues::kWhyTitle);
+  const u64 floor = single ? 0 : k.title_ordered(host, queue, after);
   // A title list with a wait for earlier work (its setup lists): the submission goes behind everything submitted
   // before it on both host queues (on the compute queue at compute_lists); on its own queue the wait is the list's,
   // recorded anew where the list was submitted before with no reset (sync_list).
-  const bool setup = std::any_of(runs.begin(), runs.end(), [&](const list::HostList* r) { return k.repeat(*r).syncs; });
+  const bool setup = !single && std::any_of(runs.begin(), runs.end(), [&](const list::HostList* r) {
+    return k.repeat(*r).syncs;
+  });
   if (setup && queue == queues::kGraphics) {
     k.order(host, queues::kGraphics, submitted[queues::kCompute], queues::kWhySetup);
   }
@@ -291,6 +301,8 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   const u64 started = k.now_us();
   std::vector<ID3D12CommandList*> lists;
   lists.reserve(2 * runs.size());
+  const bool route = queue == queues::kCompute && host.async;
+  std::vector<ID3D12CommandList*> mirrors;
   // The references sync_list gave, held until the lists are on the queue.
   std::vector<Held<ID3D12CommandList>> syncs;
   // The submitting thread's Batch, its capacity reused across submissions.
@@ -418,6 +430,15 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       // Its title barriers run, in this order: the layouts they leave are the textures' from here.
       k.layouts_submitted(list);
       lists.push_back(k.list_of(list));
+      if (route && list.recording) {
+        if (auto* alt = async_lane::alternate(*list.recording, lists.back())) {
+          // Assign by final position. A skipped run consumes no slot and
+          // syncs or preludes before this list leave null entries.
+          if (mirrors.empty()) mirrors.reserve(runs.size());
+          mirrors.resize(lists.size());
+          mirrors.back() = alt;
+        }
+      }
       // Frame generation's colour without the interface: a copy this list recorded before the title's interface
       // composite is the frame's (hudless.h).
       k.hudless_submitted(k.take_hudless(list));
@@ -502,7 +523,10 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
     std::optional<FlightTouch> touch;
     const u64 from = submitted[queue];
     auto touched = [&] { return std::make_unique<Touch>(k.touch_of(runs, card ? &*card : nullptr, noted, from)); };
-    if (own) {
+    if (single) {
+      // Nothing retains the per-list resource notes for cross-queue use.
+      // A missing touch also makes an unexpected cross-queue query conservative.
+    } else if (own) {
       auto t = touched();
       if (queue == queues::kGraphics) {
         k.graphics_lists(host, *t, floor);
@@ -539,6 +563,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       // Behind every copy the copy queue was sent so far, whichever thread queued it: the lists may read what any of
       // them copies.
       k.behind_copies(host, queue);
+      if (!mirrors.empty()) async_lane::select_groups(lists, mirrors, ends);
       return k.send_groups(host, submitted, queue, lists, ends);
     });
     k.card_sent(host, queue);

@@ -105,12 +105,20 @@ TEST(draw_tables_stage_lists) {
   CK(dr::table_lists_by(f, st, nullptr, false, plan, false, made) == u64{7 * 32});
   CK(f.said == " st1020.1" && f.put_words.empty());
   CK(made == std::vector<std::pair<u8, u32>>{{0, 0}});
+  CK(dr::direct_table_word(st, false, 0, 8, made) == 2);
+  CK(!dr::direct_table_word(st, false, 0, 8, {}));
+  CK(!dr::direct_table_word(st, false, 0, 9, made));
+  CK(!dr::direct_table_word(st, false, 1, 8, made));
   // An entry picked past the table's size: the stage's own list, the null slot past the end.
   plan.tables[0].halves = {5};
   made.clear();
   CK(dr::table_lists_by(f, st, nullptr, false, plan, false, made) == u64{7 * 32});
   CK(f.put_words == std::vector<u32>{1, 2, 3, 0x3ff, 0x3ff, 0x3ff});
   CK(made == std::vector<std::pair<u8, u32>>{{0, 64 * 8}});
+  CK(dr::direct_table_word(st, false, 0, 40, made) == 0x3ff);
+  CK(!dr::direct_table_word(st, false, 0, 48, made));
+  st.scratch.words[1] = 0x80000012;
+  CK(dr::direct_table_word(st, false, 0, 8, made) == 0x80000012);
   // No view heap: none, `made` as it was.
   st.heaps = {0, 0};
   f.said.clear();

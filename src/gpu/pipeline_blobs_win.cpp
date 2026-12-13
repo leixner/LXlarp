@@ -166,6 +166,7 @@ State& state() {
 }
 
 std::atomic<u64> g_made{0}, g_loaded{0}, g_passed_over{0};
+std::atomic<u64> g_shared{0};
 
 // The pipeline this thread is making (its shaders), for the calls' list.
 thread_local std::string t_label;
@@ -868,6 +869,11 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
 
 u64 made() noexcept { return g_made.load(std::memory_order_relaxed); }
 u64 loaded() noexcept { return g_loaded.load(std::memory_order_relaxed); }
+u64 shared_count() noexcept { return g_shared.load(std::memory_order_relaxed); }
+void note_shared(std::string_view entry) {
+  t_last_name = std::string(entry);
+  g_shared.fetch_add(1, std::memory_order_relaxed);
+}
 u64 passed_over_count() noexcept { return g_passed_over.load(std::memory_order_relaxed); }
 void count_passed_over() noexcept { g_passed_over.fetch_add(1, std::memory_order_relaxed); }
 

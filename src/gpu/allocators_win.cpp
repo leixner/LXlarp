@@ -1,3 +1,4 @@
+#include "larp/gpu/scatter.h"
 #include "larp/gpu/allocators.h"
 
 #include <windows.h>
@@ -14,7 +15,10 @@ namespace larp::gpu::allocators {
 namespace {
 
 constexpr std::string_view kModule = "larp_gpu::allocators";
-constexpr D3D12_COMMAND_LIST_TYPE kKinds[2] = {D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY};
+D3D12_COMMAND_LIST_TYPE kind_of(usize kind) {
+  if (kind != kCopy) return D3D12_COMMAND_LIST_TYPE_DIRECT;
+  return scatter::enabled() ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_COPY;
+}
 
 AllocatorsHooks g_hooks;
 std::atomic<u64> g_counts[5];
@@ -145,7 +149,7 @@ std::expected<PooledRef, Error> take(usize kind, bool taken, const std::shared_p
     if (g_hooks.made_at != nullptr)
       g_hooks.made_at(kind == kCopy ? "copy command allocator" : "command allocator", 0, std::source_location::current());
     ID3D12CommandAllocator* allocator = nullptr;
-    if (const HRESULT hr = device->CreateCommandAllocator(kKinds[kind], __uuidof(ID3D12CommandAllocator),
+    if (const HRESULT hr = device->CreateCommandAllocator(kind_of(kind), __uuidof(ID3D12CommandAllocator),
                                                           reinterpret_cast<void**>(&allocator));
         FAILED(hr) || allocator == nullptr)
       return std::unexpected(FAILED(hr) ? hr : E_FAIL);
@@ -236,7 +240,7 @@ std::expected<Lease, Error> open(usize kind, ID3D12GraphicsCommandList* list) {
 std::expected<std::pair<Lease, ID3D12GraphicsCommandList*>, Error> create(usize kind, ID3D12Device* device) {
   ID3D12GraphicsCommandList* list = nullptr;
   auto lease = open_with(kind, [&](ID3D12CommandAllocator* allocator) {
-    return device->CreateCommandList(0, kKinds[kind], allocator, nullptr, __uuidof(ID3D12GraphicsCommandList),
+    return device->CreateCommandList(0, kind_of(kind), allocator, nullptr, __uuidof(ID3D12GraphicsCommandList),
                                      reinterpret_cast<void**>(&list));
   });
   if (!lease) return std::unexpected(lease.error());
@@ -248,7 +252,7 @@ std::expected<ID3D12GraphicsCommandList*, Error> closed_list(usize kind, ID3D12D
   if (const HRESULT hr = device->QueryInterface(__uuidof(ID3D12Device4), reinterpret_cast<void**>(&device4)); FAILED(hr))
     return std::unexpected(hr);
   ID3D12GraphicsCommandList* list = nullptr;
-  const HRESULT hr = device4->CreateCommandList1(0, kKinds[kind], D3D12_COMMAND_LIST_FLAG_NONE,
+  const HRESULT hr = device4->CreateCommandList1(0, kind_of(kind), D3D12_COMMAND_LIST_FLAG_NONE,
                                                  __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&list));
   device4->Release();
   if (FAILED(hr)) return std::unexpected(hr);

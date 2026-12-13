@@ -65,6 +65,12 @@ struct HostShader {
   // as a view's heap slot alone; kEveryEntry: any entry of the table.
   std::vector<std::pair<u8, u32>> slot_views;
 
+  [[nodiscard]] bool direct_words() const noexcept {
+    return std::ranges::any_of(user_data, [](const UserData& u) {
+      return static_cast<u32>(u.root) == shader::resource::kUserTableWord;
+    });
+  }
+
   // Size of the user-data buffer the shader declares, in dwords (a multiple
   // of 4; 0 when it reads none). Root constants must cover it.
   [[nodiscard]] u32 user_data_dwords() const noexcept {

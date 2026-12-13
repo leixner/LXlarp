@@ -239,7 +239,7 @@ Current current_run(bool series_s) {
   Current now;
   now.mode = gfxmode::current();
   now.mode_chosen = gfxmode::chosen_by_player();
-#if defined(LARP_FLAVOR_AMD)
+#if defined(LARP_FLAVOR_AMD) || defined(LARP_CPP_AMD)
   now.amd_flavor = true;
 #endif
   now.series_s = series_s;

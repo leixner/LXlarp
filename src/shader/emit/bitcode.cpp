@@ -1,4 +1,5 @@
 #include "larp/shader/emit/bitcode.h"
+#include "larp/shader/emit/exchange.h"
 
 #include <algorithm>
 #include <array>
@@ -390,6 +391,31 @@ V Module::call(usize block, V f, std::vector<V> args) {
   o.args = std::move(args);
   return push(block, d->of, std::move(o));
 }
+void Module::schedule_exchanges(u32 base, const std::map<usize, Exchanges>& sites) {
+  if (failed_ || sites.empty()) return;
+  std::vector<std::vector<usize>> preds(blocks_.size());
+  std::vector<usize> counts(blocks_.size());
+  for (usize b = 0; b < blocks_.size(); ++b) {
+    for (const usize to : successors(blocks_[b].term)) {
+      if (to >= blocks_.size()) return;
+      preds[to].push_back(b);
+    }
+  }
+  for (const auto& [b, site] : sites) {
+    if (b >= blocks_.size() || site.fence.kind != V::Inst || dx_code(site.fence.index) != 80) return;
+    counts[b] = site.pairs.size();
+  }
+  const auto choices = exchange::schedule(preds, counts);
+  for (const auto& [b, site] : sites) {
+    if (choices[b].first) {
+      for (usize i = 0; i < site.pairs.size(); ++i) {
+        insts_[site.pairs[i].index].op.a = i32_const(base + (i % 2 ? 0u : 2u));
+      }
+    }
+    if (!choices[b].fence) std::erase(blocks_[b].body, site.fence.index);
+  }
+}
+
 V Module::phi(usize block, Ty ty) {
   if (block >= blocks_.size()) return fail();
   const u32 i = static_cast<u32>(insts_.size());

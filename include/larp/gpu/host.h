@@ -5,6 +5,8 @@
 // DeviceCalls::release). Lines go through DeviceCalls::log.
 #pragma once
 
+#include "larp/gpu/async_lane.h"
+
 #include <array>
 #include <atomic>
 #include <expected>
@@ -137,6 +139,7 @@ struct Host {
   ID3D12Device* device = nullptr;
   // The host queues, by queues::GRAPHICS and COMPUTE, and each one's fence.
   std::array<void*, 2> queues{};
+  std::shared_ptr<async_lane::Lane> async;
   std::array<void*, 2> fences{};
   // The last value signalled on each queue's fence, behind the submission lock.
   Locked<std::array<u64, 2>> submitted;

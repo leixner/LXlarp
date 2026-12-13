@@ -124,6 +124,19 @@ bool user_zero_wanted(HwStage stage) noexcept {
 }  // namespace detail
 
 u32 parse_shader_opt(std::optional<std::string_view> value) noexcept {
+  if (value == "direct") return kOptAll | kOptFuse | kOptSift | kOptDirectWords;
+  if (value == "ping") return kOptAll | kOptFuse | kOptSift | kOptPing;
+  if (value == "sift") return kOptAll | kOptFuse | kOptSift;
+  if (value == "address") return kOptAll | kOptFuse | kOptSift | kOptAddress;
+  if (value == "combined") return kOptAll | kOptFuse | kOptSift | kOptAddress | kOptZeroPair | kOptPing;
+  if (value == "looptables") return parse_shader_opt("combined") | kOptLoopTables;
+  if (value == "dynamic") return parse_shader_opt("combined") | kOptDynamicSmem;
+  if (value == "defer") return parse_shader_opt("dynamic") | kOptDefer;
+  if (value == "pages") return parse_shader_opt("combined") | kOptPages;
+  if (value == "waves") return parse_shader_opt("combined") | kOptWaves;
+  if (value == "zeropair") return kOptAll | kOptFuse | kOptSift | kOptZeroPair;
+  if (value == "guards") return kOptAll | kOptFuse | kOptGuards;
+  if (value == "fuse") return kOptAll | kOptFuse;
   const auto n = parsed(value);
   return n ? *n & kOptAll : kOptAll;
 }
@@ -180,6 +193,9 @@ TranslationOptions translation_options() {
   result.compact_half = compact;
   static const bool fixed = env("LARP_ROOT_CBV") == "fixed";
   result.fixed_cbv = fixed;
+  // Explicit root-budget retries and replacement shaders need the original
+  // interface. Do not stack the two independent root promotions.
+  result.direct_words = (shader_opt() & kOptDirectWords) && !detail::table_cbv_limit && !table_cbv_limit();
   return result;
 }
 

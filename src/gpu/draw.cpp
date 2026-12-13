@@ -259,11 +259,6 @@ Span32 constant_span(const std::vector<u32>* prev, std::span<const u32> next) {
 
 // ---- Picks ----
 
-namespace {
-void index_watch(Picks& picks, const std::pair<u64, u64>& watch);
-void unindex_watch(Picks& picks, const std::pair<u64, u64>& watch);
-}  // namespace
-
 std::optional<Picked> Picks::take(u32 slot) {
   const auto it = slots.find(slot);
   if (it == slots.end()) return std::nullopt;
@@ -298,10 +293,23 @@ std::optional<Picked> Picks::take(u32 slot) {
     }
   }
   if (const auto w = by_watch.find(was.watch); w != by_watch.end()) {
-    w->second.erase(slot);
-    if (w->second.empty()) {
-      unindex_watch(*this, was.watch);
+    const auto page = pages.find(was.watch.first / kPage);
+    auto& group = page->second.watches;
+    Watch& old = group[w->second];
+    if (old.first != slot) {
+      if (old.extra) old.extra->erase(slot);
+    } else if (old.extra && !old.extra->empty()) {
+      old.first = *old.extra->begin();
+      old.extra->erase(old.extra->begin());
+    } else {
+      if (&old != &group.back()) {
+        old = std::move(group.back());
+        by_watch.at(old.range) = w->second;
+      }
+      group.pop_back();
       by_watch.erase(w);
+      if (group.empty()) pages.erase(page);
+
     }
   }
   return was;
@@ -331,46 +339,41 @@ void Picks::put(u32 slot, Picked picked) {
     s->second.to[picked.copy->to] += 1;
     views += 1;
   }
-  auto [watch, fresh] = by_watch.try_emplace(picked.watch);
-  if (fresh) index_watch(*this, picked.watch);
-  watch->second.insert(slot);
+  Bucket& bucket = pages[picked.watch.first / kPage];
+  auto [where, added] = by_watch.try_emplace(picked.watch, bucket.watches.size());
+  if (added) {
+    bucket.end = std::max(bucket.end, picked.watch.second);
+    bucket.watches.push_back(Watch{picked.watch, slot, {}});
+  } else {
+    Watch& watch = bucket.watches[where->second];
+    if (watch.first != slot) {
+      if (!watch.extra) watch.extra = std::make_unique<std::set<u32>>();
+      watch.extra->insert(slot);
+    }
+  }
+
   slots.insert_or_assign(slot, std::move(picked));
 }
 
-namespace {
-void index_watch(Picks& picks, const std::pair<u64, u64>& watch) {
-  const auto [from, to] = watch;
-  if (to <= from) return;
-  const u64 first = from / Picks::kWatchBucketBytes;
-  const u64 last = (to - 1) / Picks::kWatchBucketBytes;
-  if (last - first + 1 > Picks::kWatchBucketLimit) {
-    picks.broad_watches.insert(watch);
-    return;
-  }
-  for (u64 bucket = first;; ++bucket) {
-    picks.watch_buckets[bucket].insert(watch);
-    if (bucket == last) break;
-  }
-}
-
-void unindex_watch(Picks& picks, const std::pair<u64, u64>& watch) {
-  const auto [from, to] = watch;
-  if (to <= from) return;
-  const u64 first = from / Picks::kWatchBucketBytes;
-  const u64 last = (to - 1) / Picks::kWatchBucketBytes;
-  if (last - first + 1 > Picks::kWatchBucketLimit) {
-    picks.broad_watches.erase(watch);
-    return;
-  }
-  for (u64 bucket = first;; ++bucket) {
-    if (auto found = picks.watch_buckets.find(bucket); found != picks.watch_buckets.end()) {
-      found->second.erase(watch);
-      if (found->second.empty()) picks.watch_buckets.erase(found);
+// Changes are joined and sorted. Skip expired changes once per page,
+// then test only the slice that could overlap any watch in this page.
+// The caller sorts and deduplicates the resulting slots before use.
+void Picks::changed_slots(std::span<const std::pair<u64, u64>> changes, std::vector<u32>& out) const {
+  for (const auto& [page, bucket] : pages) {
+    const u64 start = page * kPage;
+    while (!changes.empty() && changes.front().second <= start) changes = changes.subspan(1);
+    if (changes.empty()) break;
+    if (changes.front().first >= bucket.end) continue;
+    const auto stop = std::lower_bound(changes.begin(), changes.end(), bucket.end,
+                                       [](const auto& r, u64 limit) { return r.first < limit; });
+    const auto possible = changes.first(static_cast<usize>(stop - changes.begin()));
+    for (const Watch& watch : bucket.watches) {
+      if (meets(possible, watch.range)) watch.append(out);
     }
-    if (bucket == last) break;
   }
 }
 
+namespace {
 bool same_pick(const Picked& a, const Picked& b) noexcept {
   if (a.watch != b.watch || a.entry != b.entry || a.copy.has_value() != b.copy.has_value()) return false;
   if (!a.copy) return true;
@@ -384,35 +387,6 @@ void Picks::update(u32 slot, std::optional<Picked> picked) {
   if (current != slots.end() && picked && same_pick(current->second, *picked)) return;
   (void)take(slot);
   if (picked) put(slot, std::move(*picked));
-}
-
-std::vector<u32> Picks::slots_meeting(std::span<const std::pair<u64, u64>> ranges) const {
-  std::set<std::pair<u64, u64>> candidates;
-  for (const auto& watch : broad_watches)
-    if (meets(ranges, watch)) candidates.insert(watch);
-  for (const auto& [from, to] : ranges) {
-    if (to <= from) continue;
-    const u64 first = from / kWatchBucketBytes;
-    const u64 last = (to - 1) / kWatchBucketBytes;
-    if (last - first + 1 > kWatchBucketLimit) {
-      std::vector<u32> all;
-      for (const auto& [watch, at] : by_watch)
-        if (watch.first < watch.second && meets(ranges, watch)) all.insert(all.end(), at.begin(), at.end());
-      return all;
-    }
-    for (u64 bucket = first;; ++bucket) {
-      if (const auto found = watch_buckets.find(bucket); found != watch_buckets.end())
-        for (const auto& watch : found->second)
-          if (watch.first < to && from < watch.second) candidates.insert(watch);
-      if (bucket == last) break;
-    }
-  }
-  std::vector<u32> out;
-  for (const auto& watch : candidates) {
-    if (const auto found = by_watch.find(watch); found != by_watch.end())
-      out.insert(out.end(), found->second.begin(), found->second.end());
-  }
-  return out;
 }
 
 namespace {

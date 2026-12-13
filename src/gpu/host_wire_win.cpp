@@ -53,8 +53,10 @@ void fill_submission_hooks() noexcept {
   fill_submit_hooks();
 
   SendCalls send = send_calls();
-  send.graphics_send = [](Host& h, usize kind, const std::function<bool(const Touch&)>& touches) {
-    graphics_send(h, kind, touches);
+  // Named and anonymous sends wait on the same fence. Reason counters
+  // are disabled here, so no resource enumeration is needed.
+  send.graphics_send = [](Host& h, usize kind, const std::function<bool(const Touch&)>&) {
+    graphics_send(h, kind, {});
   };
   send.copies_behind_tiles = [](Host& h) { copies_behind_tiles(h); };
   set_send_calls(send);

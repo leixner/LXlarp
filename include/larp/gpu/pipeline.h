@@ -286,6 +286,8 @@ struct HostPipeline {
   bool mesh = false;
   // References of the pipeline's.
   ID3D12PipelineState* pso = nullptr;
+  // When present, owns the reference to pso across equivalent pipelines.
+  std::shared_ptr<ID3D12PipelineState> shared_pso;
   ID3D12RootSignature* root = nullptr;
   // Vertex, then pixel stage, or the compute stage.
   std::vector<Stage> stages;

@@ -1,4 +1,6 @@
 #include "larp/gpu/list.h"
+#include "larp/gpu/host.h"
+#include "larp/gpu/host_list.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -125,6 +127,8 @@ void reset(const HostList* l) {
 }
 void release(const HostList* l) {
   if (const auto f = hooks().host_list_release) f(l);
+  if (const auto* h = host::host_if_initialized(); h && h->async && l && l->recording)
+    async_lane::recycle(*h->async, l->recording);
 }
 bool untouched(const HostList* l) {
   const auto f = hooks().host_list_untouched;
@@ -425,12 +429,25 @@ Host new_list(std::string* error) {
 
 // A host list open for recording on one of this thread's allocators (for the
 // part after a cut): one that has run, or a new one.
-Host fresh_list() {
+void record_compute(const HostList* current, u32 kind) {
+  const auto* h = host::host_if_initialized();
+  if (!current || !h || !h->async) return;
+  if (kind != 2) {
+    if (current->recording) async_lane::recycle(*h->async, current->recording);
+    return;
+  }
+  async_lane::begin(*h->async, current->recording, current->list, current->list7);
+}
+
+Host fresh_list(u32 kind) {
   if (Host list = idle_list()) {
     hl::open(list.get());
+    record_compute(list.get(), kind);
     return list;
   }
-  return new_list(nullptr);
+  Host list = new_list(nullptr);
+  record_compute(list.get(), kind);
+  return list;
 }
 
 // A closed host list on no allocator, for a title list whose host side a
@@ -628,7 +645,7 @@ void cut(This self, ValueWait wait) {
     list.gate.push_back(wait);
     return;
   }
-  Host fresh = fresh_list();
+  Host fresh = fresh_list(list.kind);
   if (!fresh) {
     // shortcut: without a new host list the wait stands before the part it
     // was recorded in.
@@ -678,7 +695,7 @@ void end_at_write(This self, u64 address, Written what, usize bytes) {
     return;
   }
   defer_write_on(current, address, what, bytes);
-  Host fresh = fresh_list();
+  Host fresh = fresh_list(list.kind);
   if (!fresh) {
     LARP_LOG_ONCE(Warn, "gpu",
                   "command lists: no host list for the part after a bottom-of-pipe write; it counts when its list "
@@ -801,6 +818,7 @@ Hresult new_title_list(u32 kind, This allocator, This pipeline, const Iid* iid, 
   if (host_there()) {
     std::string error;
     list->host = new_list(&error);
+    record_compute(list->host.get(), kind);
     if (!list->host) LARP_LOG(Warn, "gpu", "command lists: no host command list", log_arg("error", error));
   }
   {
@@ -853,6 +871,7 @@ Hresult reset(This self, This allocator, This pipeline) {
   with_state(self, [&](const HostList* host, RecordState* state) {
     descriptor::host::clear_list_memo(reinterpret_cast<usize>(host));
     hl::reset(host);
+    record_compute(host, list.kind);
     if (const auto f = hooks().cardzones_own_start) f(host);
     draw(hooks().draw_reset, state, pipeline);
   });

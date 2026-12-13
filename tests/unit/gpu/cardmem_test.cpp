@@ -390,7 +390,8 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   REQUIRE(a != nullptr);
   const auto bytes_a = th::bytes();
   REQUIRE(bytes_a.has_value());
-  CHECK((*bytes_a)[0] >= th::block() && (*bytes_a)[1] != 0 && (*bytes_a)[1] <= 65536);
+  const u64 first_block = th::packed() ? th::kPackedBlock : th::block();
+  CHECK((*bytes_a)[0] >= first_block && (*bytes_a)[1] != 0 && (*bytes_a)[1] <= 65536);
   const D3D12_RESOURCE_DESC got = a->GetDesc();
   CHECK(got.Width == 64 && got.Height == 64 && got.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
   // 1024x1024 with its levels: in a pool's heap, on 64 KiB.
@@ -410,7 +411,12 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   REQUIRE(c != nullptr);
   const auto blocks = th::blocks();
   REQUIRE(blocks.has_value());
-  CHECK((*blocks)[0] >= 1 && (*blocks)[1] == (*blocks)[0] * th::block() && (*blocks)[2] >= (*blocks)[1] + 64 * kMib);
+  CHECK((*blocks)[0] >= 1 && (*blocks)[2] >= (*blocks)[1] + 64 * kMib);
+  if (th::packed()) {
+    CHECK((*blocks)[1] == (*blocks)[0] * th::block() - (th::block() - th::kPackedBlock));
+  } else {
+    CHECK((*blocks)[1] == (*blocks)[0] * th::block());
+  }
   CHECK(g_made_told == 3);
   const std::string line = cm::line(hm::now(), 0);
   CHECK(line.find("0 textures placed in a heap made past it, 1 given a heap of their own; of 3 streamed textures placed") !=
@@ -422,6 +428,14 @@ TEST(gpu_texheap_places_textures_in_heaps_that_stay) {
   REQUIRE(d != nullptr);
   CHECK(cm::line(hm::now(), 0).find("0 textures placed in a heap made past it, 0 given a heap of their own; of 1 streamed") !=
         std::string::npos);
+  if (th::packed()) {
+    CHECK(line.find(" totaling ") != std::string::npos);
+    const auto medium = texture_desc(512, 512, 1);
+    ID3D12Resource* m = th::texture(&medium, D3D12_RESOURCE_STATE_COMMON);
+    REQUIRE(m != nullptr);
+    CHECK((*th::blocks())[1] == (*blocks)[1] + th::kPackedBlock);
+    m->Release();
+  }
   // The pieces go back with the textures.
   const u64 taken = (*th::bytes())[1];
   d->Release();

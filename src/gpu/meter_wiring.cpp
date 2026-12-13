@@ -7,6 +7,7 @@
 #include "larp/core/log.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_lists.h"
+#include "larp/gpu/scatter.h"
 
 namespace larp::gpu::host {
 
@@ -54,13 +55,18 @@ void copy_line(f64 frames) {
   const auto o = cls(CopyClass::Object);
   const auto t = cls(CopyClass::Taken);
   const auto w = cls(CopyClass::Pieces);
-  const std::string text = std::format(
+  std::string text = std::format(
       "the copy queue per frame: copies sent (MB) of the fed graphics heap {} ({}), of buffer objects {} ({}), of "
       "taken buffers {} ({}), of pieces {} ({}); {} lists, {} fence signals; host submissions put behind it {}, of "
       "them {} it had not reached",
       fixed(h.first, 1), fixed(h.second, 2), fixed(o.first, 1), fixed(o.second, 2), fixed(t.first, 1),
       fixed(t.second, 2), fixed(w.first, 1), fixed(w.second, 2), fixed(n(c[kCopyListCount]), 1),
       fixed(n(c[kCopySignalCount]), 1), fixed(n(waits[0]), 1), fixed(n(waits[1]), 1));
+  if (scatter::enabled()) {
+    const auto records = p.scatter_records.exchange(0, std::memory_order_relaxed);
+    const auto lists = p.scatter_lists.exchange(0, std::memory_order_relaxed);
+    text += std::format("; compute scatter {} heap ranges in {} lists per frame", fixed(n(records), 1), fixed(n(lists), 1));
+  }
   if (g_calls.say == nullptr) return;
   g_calls.say(g_calls.times != nullptr && g_calls.times(), text);
 }

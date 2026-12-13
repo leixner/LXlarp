@@ -128,6 +128,7 @@ void keep_copy(u64 number, Small copy) {
   ListPools& p = list_pools();
   std::lock_guard lock(p.copy_mu);
   CopyList kept;
+  kept.scatter = std::move(copy.scatter);
   kept.number = number;
   kept.lease = std::move(copy.lease);
   kept.list = std::move(copy.list);

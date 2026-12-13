@@ -12,6 +12,7 @@
 #include "larp/shader/emit/by_hash.h"
 #include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/lower.h"
+#include "larp/shader/emit/mask_sift.h"
 #include "larp/shader/emit/sites.h"
 #include "larp/shader/emit/validator.h"
 
@@ -70,6 +71,21 @@ TEST(emit_table_cbv_fixed_and_computed) {
   const u32 binding[] = {2, 3, 0, 0, 13, 0};
   CHECK(psv->data[52] == 2 && std::memcmp(psv->data.data() + 84, binding, sizeof(binding)) == 0);
   CHECK(em::with_table_cbv_limit(0, run) == raw);
+  const auto direct = [&] {
+    return em::lower::lower({n, *p, *st, *io, *res, {}, {}, {}, 0, {.direct_words = true}});
+  };
+  const auto promoted = direct();
+  REQUIRE(promoted.has_value());
+  CHECK(promoted->root_srvs.empty());
+  CHECK(std::ranges::count_if(promoted->user_data, [](const auto& u) {
+          return static_cast<u32>(u.root) == shader::resource::kUserTableWord && u.slot == 3 && u.dword == 8;
+        }) == 1);
+#ifdef _WIN32
+  if (auto validator = em::Validator::load(em::Validator::default_path())) {
+    auto bytes = promoted->dxil;
+    REQUIRE(validator->validate(bytes).has_value());
+  }
+#endif
   const em::lower::Parts parts{n, *p, *st, *io, *res, {}, {}, {}, 0, {.fixed_cbv = true}};
   const auto mixed = em::with_table_cbv_limit(4, [&] { return em::lower::lower(parts); });
   REQUIRE(mixed && mixed->table_cbvs.size() == 1);
@@ -82,6 +98,9 @@ TEST(emit_table_cbv_fixed_and_computed) {
   }
 #endif
   res->waterfall.loads.emplace_back(0, 1);
+  const auto dynamic = direct();
+  REQUIRE(dynamic.has_value());
+  CHECK(std::ranges::find(dynamic->root_srvs, 252) != dynamic->root_srvs.end());
   const auto per_lane = em::with_table_cbv_limit(4, run);
   REQUIRE(per_lane.has_value());
   CHECK(per_lane->table_cbvs.empty() && std::ranges::find(per_lane->root_srvs, 252) != per_lane->root_srvs.end());
@@ -178,6 +197,19 @@ TEST(emit_rules_for) {
 TEST(emit_switch_values) {
   CHECK(em::parse_shader_opt(std::nullopt) == em::kOptAll);
   CHECK(em::parse_shader_opt("0") == 0 && em::parse_shader_opt(" 0x5 ") == 5 && em::parse_shader_opt("0x7f") == 0x7f);
+  CHECK(em::parse_shader_opt("direct") == (em::kOptAll | em::kOptFuse | em::kOptSift | em::kOptDirectWords));
+  CHECK(em::parse_shader_opt("ping") == (em::kOptAll | em::kOptFuse | em::kOptSift | em::kOptPing));
+  CHECK(em::parse_shader_opt("sift") == (em::kOptAll | em::kOptFuse | em::kOptSift));
+  CHECK(em::parse_shader_opt("address") == (em::parse_shader_opt("sift") | em::kOptAddress));
+  CHECK(em::parse_shader_opt("combined") == (em::parse_shader_opt("address") | em::kOptPing | em::kOptZeroPair));
+  CHECK(em::parse_shader_opt("looptables") == (em::parse_shader_opt("combined") | em::kOptLoopTables));
+  CHECK(em::parse_shader_opt("dynamic") == (em::parse_shader_opt("combined") | em::kOptDynamicSmem));
+  CHECK(em::parse_shader_opt("waves") == (em::parse_shader_opt("combined") | em::kOptWaves));
+  CHECK(em::parse_shader_opt("defer") == (em::parse_shader_opt("dynamic") | em::kOptDefer));
+  CHECK(em::parse_shader_opt("8192") == 0);
+  CHECK(em::parse_shader_opt("zeropair") == (em::kOptAll | em::kOptFuse | em::kOptSift | em::kOptZeroPair));
+  CHECK(em::parse_shader_opt("guards") == (em::kOptAll | em::kOptFuse | em::kOptGuards));
+  CHECK(em::parse_shader_opt("fuse") == (em::kOptAll | em::kOptFuse));
   CHECK(em::parse_shader_opt("zz") == em::kOptAll);
   CHECK(em::parse_loop_limit(std::nullopt) == em::kDefaultLoopLimit);
   CHECK(em::parse_loop_limit("4096") == 4096 && em::parse_loop_limit("x") == em::kDefaultLoopLimit);
@@ -368,4 +400,43 @@ TEST(emit_rules_for_scoped_flips) {
     for (usize i = 0; i < got.size(); ++i)
       CHECK((got[i] != ref[i]) == (std::ranges::find(expected[slot], i) != expected[slot].end()));
   }
+}
+
+TEST(emit_mask_sift_preserves_every_lane) {
+  namespace ms = larp::shader::emit::mask_sift;
+  // Three pairs. With all left inputs before all right inputs, equality
+  // needs a different path for each prefix. Interleaving reduces the graph.
+  ms::Plan p;
+  const auto build = [&](auto&& self, u32 bit, u32 bits) -> u32 {
+    if (bit == 6) return (bits & 7u) == (bits >> 3) ? 1u : 0u;
+    const u32 a = self(self, bit + 1, bits);
+    const u32 b = self(self, bit + 1, bits | (1u << bit));
+    if (a == b) return a;
+    for (u32 j = 2; j < p.nodes.size(); ++j) {
+      const auto& v = p.nodes[j];
+      if (v.var == bit && v.lo == a && v.hi == b) return j;
+    }
+    p.nodes.push_back({bit, a, b});
+    return static_cast<u32>(p.nodes.size() - 1);
+  };
+  p.root = build(build, 0, 0);
+  const auto verify = [](const ms::Plan& plan) {
+    for (usize i = 2; i < plan.nodes.size(); ++i) {
+      CHECK(plan.nodes[i].lo < i && plan.nodes[i].hi < i);
+    }
+    for (u32 bits = 0; bits < 64; ++bits) {
+      u32 i = plan.root;
+      while (i >= 2) {
+        const auto& v = plan.nodes.at(i);
+        i = (bits & (1u << v.var)) ? v.hi : v.lo;
+      }
+      CHECK(i == ((bits & 7u) == (bits >> 3) ? 1u : 0u));
+    }
+  };
+  verify(p);
+  for (u32 i = 0; i < 5; ++i) verify(p.swap_adjacent(i, i + 1));
+  const usize size = p.nodes.size();
+  p.sift();
+  verify(p);
+  CHECK(p.nodes.size() < size);
 }

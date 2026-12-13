@@ -240,6 +240,7 @@ class Reordered {
   // `x`, a node of `of` (the table this was made for), as a node here; none
   // once this table is full.
   [[nodiscard]] std::optional<Bool> import(const Bools& of, Bool x);
+  [[nodiscard]] u32 rank(const Atom& a) const { return b_.ids_.at(a); }
   // Bools::node of a node of this table.
   [[nodiscard]] std::optional<std::tuple<Atom, Bool, Bool>> node(Bool b) const { return b_.node(b); }
 

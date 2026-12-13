@@ -1,5 +1,6 @@
 /* Offline join of pipeline timing names to cached DXIL. Never opens a cache
  * for conversion. Run with the original translator switches in the environment.
+ * Use --native-f16 when indexing a run with native 16-bit hardware support.
  * The optional directory supplies earlier versions of translator source files
  * for comparisons where the rule selection and entry format are unchanged. */
 #include <array>
@@ -69,18 +70,22 @@ auto digest(const fs::path& overlay) {
 }
 
 int run(int argc, char** argv) {
-  const bool link = argc == 9 && std::string_view(argv[5]) == "--link";
+  const bool native = (argc == 6 || argc == 7) && std::string_view(argv[5]) == "--native-f16";
+  const int index_args = argc - (native ? 1 : 0);
+  const bool columns = argc == 9 && std::string_view(argv[5]) == "--link-columns";
+  const bool link = columns || (argc == 9 && std::string_view(argv[5]) == "--link");
   const bool replay = link || (argc > 7 && std::string_view(argv[5]) == "--replay");
   std::vector<u8> mesh, pixel;
-  if (!replay && argc != 5 && argc != 6) {
-    std::cerr << "usage: shader_index CACHE VIEW_COUNT TITLE_END WAVE_LANES [SOURCE_OVERLAY | --replay NEW_DIR HASH ... | --link NEW_DIR MESH PIXEL]\n";
+  if (!replay && index_args != 5 && index_args != 6) {
+    std::cerr << "usage: shader_index CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
+                 "       shader_index CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
     return 2;
   }
   const fs::path dir(argv[1]);
   const u32 count = number(argv[2]);
   if (count == 0 || number(argv[3]) >= count) return 2;
   em::set_host_nvidia(true);
-  if (replay) em::set_host_native_f16(true);  // Replay targets the capable NVIDIA adapter.
+  if (replay || native) em::set_host_native_f16(true);
   em::set_host_max_wave(number(argv[4]));
   em::shader::set_view_heap_limit(count - 1);
   em::shader::set_view_title_limit(number(argv[3]));
@@ -89,7 +94,7 @@ int run(int argc, char** argv) {
     wanted.insert(argv + 7, argv + argc);
     if (!fs::create_directory(argv[6])) return 7;
   }
-  const auto build = digest(argc == 6 ? fs::path(argv[5]) : fs::path{});
+  const auto build = digest(index_args == 6 ? fs::path(argv[argc - 1]) : fs::path{});
   std::ifstream in(dir / "pipelines" / "created-shaders.bin", std::ios::binary);
   std::array<char, 8> tag{};
   if (!in.read(tag.data(), 8) || std::string_view(tag.data(), 8) != "VICPSHD1") return 3;
@@ -109,7 +114,7 @@ int run(int argc, char** argv) {
       if (link) {
         (name == argv[7] ? mesh : pixel) = bytes;
         if (!wanted.empty()) continue;
-        auto linked = em::link_mesh(mesh, pixel);
+        auto linked = em::link_mesh(mesh, pixel, columns);
         if (!linked) return 10;
         const auto save = [&](const char* file, const auto& code) {
           std::ofstream out(fs::path(argv[6]) / file, std::ios::binary);

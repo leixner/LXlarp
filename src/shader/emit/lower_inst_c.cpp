@@ -884,6 +884,11 @@ V Lower::shift_at(V index) {
 V Lower::shifted(V off, V shift) {
   const usize c = cur_;
   const V biased = s_.m.bin(c, Bin::Add, off, shift);
+  // For unsigned addition without carry the sum is >= both operands.
+  // With carry it is < both operands. Keep the original offset in that
+  // case, including for offsets that name a word before the view.
+  if (emit::shader_opt() & kOptAddress)
+    return s_.op(c, "binary.i32", Attr::ReadNone, s_.t.i32, 39, {off, biased});
   const V wrapped = s_.m.cmp(c, pred::kIult, biased, shift);
   return s_.m.select(c, wrapped, off, biased);
 }
@@ -999,6 +1004,31 @@ V Lower::heap_index(resource::Site load, u8 first, bool sampler) {
     fail("a descriptor outside the heaps");
   }
   const RootType root = x_.native.layout[a.param].root;
+  // The list lookup is (address >> 5). Only a fixed, named entry can
+  // be read once by the host. Dynamic and per-lane paths stay on the GPU.
+  if (x_.options.direct_words && !sampler && root == RootType::Table && !a.dynamic &&
+      !contains(x_.res.waterfall.loads, load)) {
+    const RootParam& rp = x_.native.layout[a.param];
+    const u32 byte = a.offset + 4u * first;
+    const u32 word = byte / 4;
+    const auto direct = static_cast<RootType>(resource::kUserTableWord);
+    if (byte % 32 == 0 && byte < 32 * 16384 &&
+        std::ranges::any_of(x_.native.used, [&](const UsedResource& u) {
+          return u.root == RootType::Table && u.slot == rp.slot && u.user_data == rp.user_data &&
+                 u.table_offset_dwords == word;
+        })) {
+      u32 count = 0;
+      for (const auto& [pos, u] : user_reads_) {
+        if (u.root != direct) continue;
+        if (u.slot == rp.slot && u.dword == word) return user_at(pos);
+        ++count;
+      }
+      // Graphics stages share a 64-word root signature. Mesh stages
+      // often carry more root views, so reserve an extra row for them.
+      const u32 limit = x_.native.stage == HwStage::Cs ? 12u : x_.native.stage == HwStage::Ms ? 4u : 8u;
+      if (count < limit) return host_word(direct, rp.slot, word);
+    }
+  }
   const ir::Inst& li = x_.p.blocks[load.first].insts[load.second];
   const auto* fields = std::get_if<gfx10::fields::Smem>(&li.fields);
   if (fields == nullptr) {
