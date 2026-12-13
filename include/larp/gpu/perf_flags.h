@@ -31,8 +31,10 @@ namespace larp::gpu::perf_flags {
 // LARP_OPT_RECORD_PRIORITY (upstream #3751, opt-in unlike the flags above): 1 (`1` or `on`) raises the title's
 // recording threads to THREAD_PRIORITY_HIGHEST (list's recording_priority); 2 (`ab`) switches that at every
 // frame-rate line, for a measurement in one run; 0 (unset or anything else) leaves them as the title made them.
-// Read once, said once.
+// Mode 3 (`above`) raises only to ABOVE_NORMAL, below the submission worker.
 [[nodiscard]] u8 opt_record_priority();
+// LARP_OPT_TWIN_INDEX: use the built descriptor index for unique layouts.
+[[nodiscard]] bool opt_twin_index();
 // opt_record_priority's mode if it has been read (at the first reset of a title list), else 0, without reading it.
 [[nodiscard]] u8 record_priority_if_read() noexcept;
 // The mode a value of LARP_OPT_RECORD_PRIORITY asks for.

@@ -3,6 +3,7 @@
 // the title's Sleep calls by place, and the lines.
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -23,6 +24,24 @@ void use_hooks(bool on) {
 }
 void sleep_stub(u32 ms) { g_slept_ms += ms; }
 }  // namespace
+
+TEST(gpu_framewaits_concurrent_recording_keeps_counts_after_thread_exit) {
+  use_hooks(true);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 40; ++i) {
+    threads.emplace_back([] {
+      for (int j = 0; j < 256; ++j) fw::happened(fw::Then::Draw);
+      fw::happened(fw::Then::Execute);
+    });
+  }
+  for (auto& t : threads) t.join();
+  CHECK(fw::detail::happened_total(fw::Then::Draw) == 40 * 256);
+  CHECK(fw::detail::happened_total(fw::Then::Execute) == 40);
+  fw::report(1);
+  CHECK(fw::detail::happened_total(fw::Then::Draw) == 0);
+  CHECK(fw::detail::happened_total(fw::Then::Execute) == 0);
+  use_hooks(false);
+}
 
 TEST(gpu_framewaits_off_sums_nothing) {
   use_hooks(false);

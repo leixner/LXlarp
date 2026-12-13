@@ -22,10 +22,26 @@
 
 #include "larp/gpu/draw.h"
 #include "larp/gpu/draw_lists.h"
+#include "larp/gpu/perf_flags.h"
 #include "larp/gpu/pipeline.h"
 #include "larp/shader/native.h"
 
 namespace larp::gpu::draw {
+
+// at[] is one-based and stores the last entry. Duplicate layouts need
+// the original first-match semantics, including mixed view classes.
+inline std::optional<ViewKind> twin_kind(const Built& b, u32 slot, bool indexed) {
+  if (indexed && b.unique_slots && slot < b.at.size()) {
+    const usize pos = b.at[slot];
+    if (pos == 0) return std::nullopt;
+    if (pos <= b.entries.size() && (b.entries[pos - 1] & kTableIndex) == slot)
+      return entry_kind(b.entries[pos - 1]);
+  }
+  for (const u32 e : b.entries) {
+    if ((e & kTableIndex) == slot) return entry_kind(e);
+  }
+  return std::nullopt;
+}
 
 // tablefill.rs's counters (`N`, release build order) the tables add to, and
 // halves.rs's (no-ops in the release build).
@@ -236,28 +252,12 @@ template <class A>
     words.resize(start + std::max<usize>(len, reach), a.title_null(*host));
     // Each twin made readable as the kind the layout names its entry as; a
     // place the layout does not name reads the null slot.
-    std::array<std::optional<ViewKind>, 16> kinds_stack{};
-    std::vector<std::optional<ViewKind>> kinds_heap;
-    std::span<std::optional<ViewKind>> kinds;
-    if (twins.size() <= kinds_stack.size()) {
-      kinds = std::span<std::optional<ViewKind>>(kinds_stack.data(), twins.size());
-    } else {
-      kinds_heap.resize(twins.size());
-      kinds = kinds_heap;
-    }
-    for (usize i = 0; i < twins.size(); ++i) {
-      const auto& twin = twins[i];
-      for (const u32 e : b.entries) {
-        if ((e & kTableIndex) == twin.entry) {
-          kinds[i] = entry_kind(e);
-          break;
-        }
-      }
-    }
+    const bool indexed = !twins.empty() && perf_flags::opt_twin_index();
     if (!twins.empty()) a.halves_add(halved::kFresh, 1);
     for (usize i = 0; i < twins.size(); ++i) {
-      if (!kinds[i]) continue;
-      const std::optional<u32> word = a.twin_entry(list, *host, heap_key, twins[i].view, twins[i].twin, *kinds[i]);
+      const auto kind = twin_kind(b, twins[i].entry, indexed);
+      if (!kind) continue;
+      const std::optional<u32> word = a.twin_entry(list, *host, heap_key, twins[i].view, twins[i].twin, *kind);
       if (!word) return std::nullopt;
       if (start + twins[i].entry < words.size()) words[start + twins[i].entry] = *word;
     }

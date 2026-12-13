@@ -1,6 +1,7 @@
 #include "larp/gpu/mips.h"
 
 #include <windows.h>
+#include <chrono>
 #include <d3d12.h>
 
 #include <algorithm>
@@ -134,6 +135,7 @@ struct Name {
 
 // A change of a handle's level set.
 struct Change {
+  Promotion promotion{};
   u64 id = 0;
   // The first title level the handle holds once it is complete.
   u32 first = 0;
@@ -226,6 +228,7 @@ struct Stored {
   // The handles that show it and the open changes that took it; none: kept,
   // at `since`, of `bytes`.
   u32 users = 0;
+  bool second_chance = false;
   u64 since = 0;
   u64 bytes = 0;
 };
@@ -265,7 +268,15 @@ std::optional<u64> kept_cap() {
 // lock.
 std::atomic<bool> g_has_kept{false};
 
+bool keep_fine() {
+  static const bool on = [] {
+    const char* v = std::getenv("LARP_MIP_REUSE_FINE");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return on;
+}
 struct Store {
+  u64 rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   std::map<Name, Stored> by_name;
   // The kept side, least recently kept first: by when, the name.
   std::map<u64, Name> kept;
@@ -291,6 +302,8 @@ struct Store {
     }
     if (s.hosted->unmade()) return nullptr;
     if (s.users == 0) {
+      ++reuses;
+      s.second_chance = keep_fine() && name.first <= 1;
       kept.erase(s.since);
       kept_bytes = kept_bytes > s.bytes ? kept_bytes - s.bytes : 0;
       sync_kept();
@@ -311,7 +324,7 @@ struct Store {
       kept_bytes = kept_bytes > it->second.bytes ? kept_bytes - it->second.bytes : 0;
       sync_kept();
     }
-    by_name[name] = Stored{hosted, key, 1, 0, 0};
+    by_name[name] = Stored{hosted, key, 1, false, 0, 0};
     return true;
   }
 
@@ -380,8 +393,21 @@ struct Store {
   }
 
   void trim_to_limit(u64 frame) {
-    while (limit == 0 || kept_bytes > limit)
+    // A reused fine mip can skip one ordinary eviction. Never defer a
+    // pressure eviction, a zero budget, or the only possible victim.
+    while (limit == 0 || kept_bytes > limit) {
+      if (limit && kept.size() > 1 && keep_fine()) {
+        auto it = by_name.find(kept.begin()->second);
+        if (it != by_name.end() && it->second.second_chance) {
+          it->second.second_chance = false;
+          auto node = kept.extract(kept.begin());
+          node.key() = it->second.since = ++tick;
+          kept.insert(std::move(node));
+          ++rescued;
+        }
+      }
       if (!drop_oldest(frame)) break;
+    }
   }
 
   // The least recently kept texture leaves the store: its bytes, none with
@@ -393,6 +419,8 @@ struct Store {
     sync_kept();
     const auto it = by_name.find(name);
     if (it == by_name.end()) return std::nullopt;
+    ++evictions;
+    fine_evictions += name.first <= 1;
     const u64 bytes = it->second.bytes;
     // (The texture goes outside nothing: Hosted's end retires it.)
     by_name.erase(it);
@@ -403,7 +431,14 @@ struct Store {
   }
 };
 
+struct InFlightMip {
+  u64 number;
+  MipClock::time_point start, sent;
+  bool replacement;
+};
 struct Mips {
+  std::deque<InFlightMip> flights;
+  u64 sample_index[2]{};
   std::vector<Slot> slots;
   std::deque<u32> free;
   // By the address of their bytes.
@@ -412,6 +447,44 @@ struct Mips {
 };
 
 std::mutex g_mu;
+bool mip_stats_on() {
+  static const bool enabled = [] {
+    const char* const v = std::getenv("LARP_MIP_STATS");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return enabled;
+}
+// Sample each promotion path independently. Keep the event counters exact.
+bool sample_fences() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("LARP_MIP_SAMPLE");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return enabled;
+}
+// Per meter window, protected by g_mu. Requests can finish in a later window.
+struct Latency {
+  u64 submitted = 0, finished = 0, slow = 0;
+  double submit_ms = 0, fence_ms = 0, total_ms = 0, worst_ms = 0;
+};
+struct MipStats {
+  Latency paths[2]{};
+  u64 replacements = 0, replacement_hits = 0, lost = 0;
+  u64 rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
+  u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
+  u64 queued = 0, incomplete = 0, slow = 0, pending_views = 0, unmatched_views = 0;
+  double total_ms = 0, max_ms = 0;
+};
+MipStats g_stats;
+void promotion_queued(const Change& c, bool whole) {
+  if (c.promotion.replacement || c.promotion.start == MipClock::time_point{}) return;
+  const double ms = std::chrono::duration<double, std::milli>(MipClock::now() - c.promotion.start).count();
+  ++g_stats.queued;
+  g_stats.incomplete += !whole;
+  g_stats.slow += ms >= 100;
+  g_stats.total_ms += ms;
+  g_stats.max_ms = std::max(g_stats.max_ms, ms);
+}
 Mips& mips_locked() {
   static Mips* const m = new Mips;
   return *m;
@@ -551,6 +624,7 @@ Record* mip_record(Mips& m, u64 handle, usize* why) {
 // the store's texture of its name if it has one (no read), else a texture of
 // its own.
 void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) {
+  const auto start = mip_stats_on() && (replacing || first < r.target) ? MipClock::now() : MipClock::time_point{};
   std::shared_ptr<const Shape> shape = texevents::handle_shape(r.key, first);
   std::optional<Name> name;
   if (r.range.content && !r.range.cpu_read) name = Name{r.range.content->path, r.range.content->index, first};
@@ -576,6 +650,25 @@ void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) 
   c.hosted = std::move(hosted);
   c.name = name;
   c.found = found;
+  if (mip_stats_on()) {
+    if (c.id == 0) {
+      if (replacing) {
+        c.promotion = {start, true};
+        ++g_stats.replacements;
+        g_stats.replacement_hits += found;
+      }
+      ++g_stats.initial;
+      g_stats.coarse += first != 0;
+    } else if (first < r.target) {
+      c.promotion.start = start;
+      ++g_stats.finer;
+      g_stats.to_zero += first == 0;
+      g_stats.hits += found;
+      g_stats.behind += !r.changes.empty();
+    } else if (first > r.target) {
+      ++g_stats.coarser;
+    }
+  }
   r.target = first;
   r.changes.push_back(std::move(c));
 }
@@ -793,8 +886,9 @@ std::optional<CpuImage> cpu_image_of(Record& r, const Shape& shape) {
 // now on, after `ops`: the registry's entry and the ops under the queue's
 // lock, so a drain takes both or neither.
 void exchange(u64 handle, const Record& r, u32 first, std::shared_ptr<const Shape> shape, std::shared_ptr<Hosted> hosted,
-              std::vector<Op> ops) {
+              std::vector<Op> ops, Promotion promotion) {
   Op shows;
+  shows.promotion = promotion;
   shows.kind = Op::Kind::Shows;
   shows.handle = handle;
   shows.into = hosted;
@@ -821,7 +915,8 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
       store.release(*c.name, hosted);
       return;
     }
-    exchange(handle, r, c.first, shape, hosted, {});
+    exchange(handle, r, c.first, shape, hosted, {}, c.promotion);
+    promotion_queued(c, true);
     if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
     r.shown = Shown{c.first, shape, hosted};
     r.shown_name = c.name;
@@ -887,7 +982,8 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
       });
     }
   }
-  exchange(handle, r, c.first, shape, hosted, std::move(ops));
+  exchange(handle, r, c.first, shape, hosted, std::move(ops), c.promotion);
+  promotion_queued(c, whole);
   std::optional<Name> indexed;
   if (c.name && whole && store.enter(*c.name, r.key, hosted)) indexed = c.name;
   if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
@@ -1120,6 +1216,7 @@ void reset() {
     const std::lock_guard lock(g_mu);
     Mips& m = mips_locked();
     m = Mips{};
+    g_stats = {};
     g_buffers.store(0, std::memory_order_relaxed);
     g_has_kept.store(false, std::memory_order_release);
   }
@@ -1311,8 +1408,14 @@ void view_of(const std::array<u32, 14>& resource, const std::array<u32, 16>& des
       }
       // Levels below those shown that a change still on its way brings: the
       // title swapped them in before their reads landed.
-      if (r->shown && first < r->shown->first &&
-          std::any_of(r->changes.begin(), r->changes.end(), [&](const Change& c) { return c.first <= first; })) {
+      const bool finer = r->shown && first < r->shown->first;
+      const bool pending = finer && std::any_of(r->changes.begin(), r->changes.end(),
+                                                [&](const Change& c) { return c.first <= first; });
+      if (finer && mip_stats_on()) {
+        if (pending) ++g_stats.pending_views;
+        else ++g_stats.unmatched_views;
+      }
+      if (pending) {
         premise(kUnlanded, [&] {
           return fmt("a view of handle %#llx from level %u, whose reads have not all landed (shown from %u)", ull(handle),
                      first, r->shown->first);
@@ -1524,9 +1627,24 @@ u64 kept_bytes() {
 }
 
 void submission() {
-  if (!g_has_kept.load(std::memory_order_acquire)) return;
+  if (!g_has_kept.load(std::memory_order_acquire) && !mip_stats_on()) return;
   const std::lock_guard lock(g_mu);
-  mips_locked().store.trim();
+  auto& m = mips_locked();
+  m.store.trim();
+  if (m.flights.empty()) return;
+  const u64 done = host_finished();
+  const auto now = MipClock::now();
+  while (!m.flights.empty() && m.flights.front().number <= done) {
+    const auto& f = m.flights.front();
+    auto& p = g_stats.paths[f.replacement];
+    const double ms = std::chrono::duration<double, std::milli>(now - f.start).count();
+    ++p.finished;
+    p.slow += ms >= 100;
+    p.fence_ms += std::chrono::duration<double, std::milli>(now - f.sent).count();
+    p.total_ms += ms;
+    p.worst_ms = std::max(p.worst_ms, ms);
+    m.flights.pop_front();
+  }
 }
 
 u64 hand_out_loaded(const Loaded& l) {
@@ -1722,8 +1840,18 @@ void placed_arena_textures(std::span<const std::pair<usize, usize>> chunks) {
   }
 }
 
-void sent(u64 handle) {
+void sent(u64 handle, u64 number, Promotion promotion) {
   const std::lock_guard lock(g_mu);
+  if (promotion.start != MipClock::time_point{} &&
+      (!sample_fences() || (mips_locked().sample_index[promotion.replacement]++ % 16) == 0)) {
+    const auto now = MipClock::now();
+    auto& p = g_stats.paths[promotion.replacement];
+    ++p.submitted;
+    p.submit_ms += std::chrono::duration<double, std::milli>(now - promotion.start).count();
+    auto& flights = mips_locked().flights;
+    if (flights.size() < 16384) flights.push_back({number, promotion.start, now, promotion.replacement});
+    else ++g_stats.lost;
+  }
   Record* const r = record(mips_locked(), handle);
   if (r != nullptr && r->loaded) {
     r->loaded->unsent.reset();
@@ -1906,6 +2034,42 @@ void given_up(u64 discarded, u64 reset_bytes, u64 refused) {
 u64 given_up_bytes() noexcept { return g_given_up.load(std::memory_order_relaxed); }
 
 void line(f64 /*frames*/) {
+  if (mip_stats_on()) {
+    MipStats s;
+    {
+      const std::unique_lock lock(g_mu, std::try_to_lock);
+      if (lock.owns_lock()) {
+        s = g_stats;
+        auto& store = mips_locked().store;
+        s.rescued = std::exchange(store.rescued, 0);
+        s.evictions = std::exchange(store.evictions, 0);
+        s.fine_evictions = std::exchange(store.fine_evictions, 0);
+        s.reuses = std::exchange(store.reuses, 0);
+        g_stats = {};
+      }
+    }
+    if (s.replacements || s.evictions || s.reuses || s.lost)
+      log_text(Level::Info, kModule,
+               fmt("mip residency: replacements=%llu hits=%llu evicted=%llu fine_evicted=%llu reused=%llu "
+                   "second_chance=%llu trace_lost=%llu", ull(s.replacements), ull(s.replacement_hits),
+                   ull(s.evictions), ull(s.fine_evictions), ull(s.reuses), ull(s.rescued), ull(s.lost)));
+    for (usize i = 0; i < 2; ++i) {
+      const auto& p = s.paths[i];
+      if (p.submitted || p.finished)
+        log_text(Level::Info, kModule,
+                 fmt("mip latency %s: stride=%u submitted=%llu finished=%llu ge100ms=%llu submit_ms=%.2f fence_ms=%.2f "
+                     "total_ms=%.2f worst_ms=%.2f", i ? "replacement" : "inplace", sample_fences() ? 16u : 1u, ull(p.submitted),
+                     ull(p.finished), ull(p.slow), p.submit_ms, p.fence_ms, p.total_ms, p.worst_ms));
+    }
+    if (s.initial || s.finer || s.coarser || s.queued || s.pending_views || s.unmatched_views)
+      log_text(Level::Info, kModule,
+               fmt("mip selection: initial=%llu initial_nonzero=%llu finer=%llu to_zero=%llu coarser=%llu "
+                   "finer_cached=%llu finer_behind=%llu finer_queued=%llu incomplete=%llu queue_ge100ms=%llu "
+                   "queue_ms_total=%.2f queue_ms_max=%.2f pending_views=%llu unmatched_views=%llu",
+                   ull(s.initial), ull(s.coarse), ull(s.finer), ull(s.to_zero), ull(s.coarser), ull(s.hits),
+                   ull(s.behind), ull(s.queued), ull(s.incomplete), ull(s.slow), s.total_ms, s.max_ms,
+                   ull(s.pending_views), ull(s.unmatched_views)));
+  }
   u64 counts[kPremises];
   u64 sum = 0;
   for (usize i = 0; i < kPremises; ++i) {

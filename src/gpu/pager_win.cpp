@@ -21,6 +21,7 @@
 #include "larp/gpu/cardmem.h"
 #include "larp/gpu/mips.h"
 #include "larp/gpu/resource.h"
+#include "larp/gpu/submit_profile.h"
 #include "larp/gpu/texevents.h"
 
 namespace larp::gpu::pager {
@@ -54,6 +55,27 @@ std::atomic<u8> g_budget_from{kBudgetTitles};
 std::atomic<u64> g_native_budget{0};
 std::atomic<int> g_small_reserve_for_tests{-1};
 
+// Published by open before any hand-outs. The optional burst applies only
+// to an automatically lowered pool, never to a user-specified limit.
+bool g_reuse_slots = false;
+std::atomic<u64> g_burst_ceiling{0};
+std::optional<bool> g_test_reuse, g_test_burst;
+StreamOptions g_test_options;
+std::atomic<u64> g_spare{0}, g_reserve{kBurstBytes};
+u64 g_max_map = kBurstMaxMap;
+bool burst_room() {
+  return g_spare.load(std::memory_order_relaxed) >= g_reserve.load(std::memory_order_relaxed) + kBurstGuard;
+}
+std::atomic<u64> g_reuse_hits{0};
+// Count by the map estimate used for admission. Fold into the existing
+// totals at report time instead of adding a second atomic on every retry.
+std::array<std::atomic<u64>, MapSizes::bins> g_budget_bins{}, g_burst_bins{};
+
+bool requested(const char* name) noexcept {
+  char value[2]{};
+  return GetEnvironmentVariableA(name, value, 2) == 1 && value[0] == '1';
+}
+
 // LarpCity Neo: upstream's reserve is behind LARP_NEO_STREAM_SMALL_RESERVE=1 (off by default) until it is gated;
 // without it the ceiling is 0, upstream's own "no reserve".
 bool small_reserve_on() {
@@ -83,14 +105,22 @@ std::atomic<u64> g_committed{0};
 // Hand-outs refused since the start, for any reason: never reset, so a reader
 // takes differences (cardmem's streaming pressure).
 std::atomic<u64> g_refused_total{0};
+// Count actual sleeps separately from the refusal burst and the generation
+// recheck. Timed only with submission diagnostics enabled.
+std::atomic<u64> g_parks{0}, g_park_ns{0}, g_park_wakes{0};
 
 void add(usize i, u64 n) noexcept { g_frame[i].fetch_add(n, std::memory_order_relaxed); }
 
 // A hand-out of `bytes` refused for the reason `i` (kRefusedBudget or
 // kRefusedRoom): counted, and its bytes summed.
-void refuse(usize i, u64 bytes) noexcept {
-  add(i, 1);
-  g_refused_total.fetch_add(1, std::memory_order_relaxed);
+void refuse(usize i, u64 bytes, u64 map_bytes = 0) noexcept {
+  if (i == kRefusedBudget)
+    g_budget_bins[map_bin(map_bytes)].fetch_add(1, std::memory_order_relaxed);
+  else
+    add(i, 1);
+  // All refusal writers hold the title lock. The pressure reader only
+  // samples this monotonic total, so it needs no locked read-modify-write.
+  g_refused_total.store(g_refused_total.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   add(i == kRefusedBudget ? kRefusedBudgetBytes : kRefusedRoomBytes, bytes);
 }
 
@@ -387,10 +417,8 @@ struct State {
     return it;
   }
 
-  // `n` slots (1 to 16) in a small page of the class, from an existing page
-  // if one has them; a new page adds 64 KiB to the title's count, unless it
-  // stands at the budget.
-  [[nodiscard]] std::optional<usize> slots(const Locked& t, u32 n, bool gpu) {
+  // A run in an already charged page of the requested class, if present.
+  [[nodiscard]] std::optional<usize> existing_slots(u32 n, bool gpu) {
     if (n <= 15) {
       std::optional<u32> found;
       for (usize run = n; run <= 16; ++run) {
@@ -409,9 +437,14 @@ struct State {
         return address(*found) + usize{slot} * kSlot;
       }
     }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] std::optional<usize> slots(const Locked& t, u32 n, bool gpu, u64 page_limit, u64 map_bytes) {
+    if (const auto found = existing_slots(n, gpu)) return found;
     const u64 asked = u64{n} * kSlot;
-    if (!allows_handout(t.used(), asked, kPage, t.budget(), g_native_budget.load(std::memory_order_relaxed))) {
-      refuse(kRefusedBudget, asked);
+    if (!allows_handout(t.used(), asked, kPage, page_limit, 0)) {
+      refuse(kRefusedBudget, asked, map_bytes);
       return std::nullopt;
     }
     settle();
@@ -517,17 +550,27 @@ std::optional<State> g_state;
 // multiple of 64 KiB, as the title counts its use. Only lower: one at or
 // above the title's leaves the title's.
 void lower_budget() {
+  g_reuse_slots = false;
+  g_burst_ceiling = 0;
   const u64 launch = g_asked.load(std::memory_order_relaxed) & ~u64{0xFFFF};
   const u8 from = launch != 0 ? kBudgetAsked : kBudgetAuto;
   const std::string_view source = launch != 0 ? "--stream-budget" : "auto for this card's memory";
   const u64 physical = g_hooks.host_adapter_memory != nullptr ? g_hooks.host_adapter_memory() : 0;
   const auto figures = cardmem::figures();
   const u64 process = figures ? figures->budget : 0;
-  const u64 asked = auto_stream_budget(launch, process, physical);
+  const auto options = g_test_burst.has_value() ? g_test_options :
+      StreamOptions{requested("LARP_STREAM_MAP_8M"), requested("LARP_STREAM_RESERVE_128M"),
+                    requested("LARP_STREAM_POOL_2800M")};
+  g_max_map = options.wide ? (u64{8} << 20) : kBurstMaxMap;
+  const u64 reserve = options.large ? (u64{128} << 20) : kBurstBytes;
+  g_reserve.store(reserve, std::memory_order_relaxed);
+  u64 asked = auto_stream_budget(launch, process, physical);
   if (asked == 0) return;
   const Title& t = title();
   // The title's pool budget, eight bytes in its mapped image.
   const u64 own = read64(t.budget);
+  if (!launch && options.raised)
+    asked = raised_pool(asked, own, process, physical, g_spare.load(std::memory_order_relaxed), reserve);
   if (own == 0 || asked >= own) {
     log_text(Level::Warn, kModule,
              std::format("streamed memory: the budget asked for ({}) is not below the title's, which stays "
@@ -553,6 +596,15 @@ void lower_budget() {
   g_budget_from.store(from, std::memory_order_relaxed);
   const u64 reserve_ceiling = small_reserve_on() ? small_reserve_native_ceiling(from, own, process) : 0;
   g_native_budget.store(reserve_ceiling, std::memory_order_relaxed);
+  // Keep the title's original and explicitly requested policies intact.
+  g_reuse_slots = from == kBudgetAuto && g_test_reuse.value_or(requested("LARP_STREAM_REUSE_SLOTS"));
+  const bool burst = from == kBudgetAuto && process && g_test_burst.value_or(requested("LARP_STREAM_BURST"));
+  const u64 ceiling = burst ? burst_ceiling(asked, own, reserve) : 0;
+  g_burst_ceiling.store(ceiling, std::memory_order_relaxed);
+  if (ceiling || g_reuse_slots)
+    log_text(Level::Info, kModule,
+             std::format("streaming: reuse_slots={} automatic burst={} KiB, max map={} KiB", g_reuse_slots,
+                         ceiling ? (ceiling - asked) >> 10 : 0, ceiling ? g_max_map >> 10 : 0));
   const auto mb = [&](usize k) {
     std::string out;
     for (usize i = 0; i < kCategories; ++i) {
@@ -721,9 +773,17 @@ std::string refusals_line(Refused r, std::optional<std::chrono::steady_clock::du
                      when, mb(used), mb(budget), from);
 }
 
-std::array<u64, kCounts> take_counts() noexcept {
+std::array<u64, kCounts> take_counts(MapSizes* sizes) noexcept {
   std::array<u64, kCounts> n{};
   for (usize i = 0; i < kCounts; ++i) n[i] = g_frame[i].exchange(0, std::memory_order_relaxed);
+  MapSizes window;
+  for (usize i = 0; i < MapSizes::bins; ++i) {
+    window.refused[i] = g_budget_bins[i].exchange(0, std::memory_order_relaxed);
+    window.burst[i] = g_burst_bins[i].exchange(0, std::memory_order_relaxed);
+    n[kRefusedBudget] += window.refused[i];
+    window.burst_total += window.burst[i];
+  }
+  if (sizes) *sizes = window;
   return n;
 }
 
@@ -754,9 +814,20 @@ void reset() {
   g_reserved.store(0, std::memory_order_relaxed);
   g_budget_from.store(kBudgetTitles, std::memory_order_relaxed);
   g_native_budget.store(0, std::memory_order_relaxed);
+  g_burst_ceiling = 0;
+  g_reuse_slots = false;
+  g_reuse_hits.store(0, std::memory_order_relaxed);
+  for (auto& bin : g_budget_bins) bin.store(0, std::memory_order_relaxed);
+  for (auto& bin : g_burst_bins) bin.store(0, std::memory_order_relaxed);
   for (auto& c : g_frame) c.store(0, std::memory_order_relaxed);
   g_breaches.store(0, std::memory_order_relaxed);
   g_committed.store(0, std::memory_order_relaxed);
+}
+
+void set_stream_options_for_tests(std::optional<bool> reuse, std::optional<bool> burst, StreamOptions options) noexcept {
+  g_test_options = options;
+  g_test_reuse = reuse;
+  g_test_burst = burst;
 }
 
 void set_small_reserve_for_tests(std::optional<bool> on) noexcept {
@@ -766,6 +837,12 @@ void set_small_reserve_for_tests(std::optional<bool> on) noexcept {
 u64 small_reserve_ceiling() noexcept { return g_native_budget.load(std::memory_order_relaxed); }
 
 }  // namespace detail
+
+void stream_headroom(u64 bytes) noexcept {
+  // Do not reclaim any live allocations when room falls. Future hand-outs
+  // immediately return to the ordinary ceiling until the next good sample.
+  g_spare.store(bytes, std::memory_order_relaxed);
+}
 
 void set_pager_hooks(const PagerHooks& hooks) noexcept { g_hooks = hooks; }
 const PagerHooks& pager_hooks() noexcept { return g_hooks; }
@@ -852,7 +929,16 @@ struct FreeSignal {
     total_waiters.fetch_add(1, std::memory_order_seq_cst);
     if (generations[i].load(std::memory_order_acquire) == epoch_seen) {
       if (on_enter_wait != nullptr) on_enter_wait(context);
-      cv.wait_for(g, backoff, [&] { return generations[i].load(std::memory_order_acquire) != epoch_seen; });
+      const bool timed = submit_profile::enabled();
+      const auto began = timed ? SteadyClock::now() : SteadyClock::time_point{};
+      const bool freed = cv.wait_for(g, backoff, [&] {
+        return generations[i].load(std::memory_order_acquire) != epoch_seen;
+      });
+      if (timed) {
+        g_park_ns.fetch_add(nanos_since(began), std::memory_order_relaxed);
+        if (freed) g_park_wakes.fetch_add(1, std::memory_order_relaxed);
+        g_parks.fetch_add(1, std::memory_order_relaxed);
+      }
     }
     total_waiters.fetch_sub(1, std::memory_order_relaxed);
     waiters[i].fetch_sub(1, std::memory_order_release);
@@ -935,9 +1021,33 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
       block_bytes += round64k(s);
   }
   const u64 total = block_bytes + u64{(slot_bytes + 0xFFFF) & 0xFFFF'0000u};
-  if (!allows_handout(t.used(), total, total, t.budget(), g_native_budget.load(std::memory_order_relaxed))) {
+  const u64 used = t.used(), budget = t.budget();
+  const u64 ceiling = g_burst_ceiling.load(std::memory_order_relaxed);
+  const bool burst = ceiling > budget && total <= g_max_map && burst_room();
+  const u64 native = g_native_budget.load(std::memory_order_relaxed);
+  u64 limit = burst ? burst_ceiling(budget, ceiling, g_reserve.load(std::memory_order_relaxed)) : budget_limit_for(total, budget, native);
+  // A mixed CPU/GPU map may actually need more pages than its estimate.
+  // Limit its real charge too, without restricting space in the normal pool.
+  if (burst && used < limit && limit - used > g_max_map)
+    limit = std::max(budget, used + g_max_map);
+  if (!allows_handout(used, total, total, limit, 0)) {
+    // A single small chunk can fit in a page already charged to this
+    // pool. Never commit a page on this path. Keep class and run checks.
+    if (g_reuse_slots && count == 1 && size(0) < kBig) {
+      const bool gpu = virtuals == 0;
+      const std::lock_guard guard(g_state_mu);
+      if (g_state) {
+        if (const auto at = g_state->existing_slots(slots_for(size(0)), gpu)) {
+          set_field(map, 0, 1, *at);
+          std::memcpy(map + 8, map + 24, 8);
+          add(gpu ? kSlotsGpu : kSlotsCpu, 1);
+          g_reuse_hits.fetch_add(1, std::memory_order_relaxed);
+          return true;
+        }
+      }
+    }
     t.starve();
-    refuse(kRefusedBudget, total);
+    refuse(kRefusedBudget, total, total);
     refused = detail::RefusalKind{};
     return false;
   }
@@ -947,12 +1057,16 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
     return false;
   }
   State& st = *g_state;
+  // Blocks are charged only after all chunks succeed. Reserve their
+  // charge now since separate CPU and GPU chunks can need distinct pages
+  // even when the estimate counted only one. Keep legacy behavior off-mode.
+  const u64 page_limit = ceiling ? limit - block_bytes : budget_limit_for(kPage, budget, native);
   usize done = 0;
   for (usize i = 0; i < count; ++i) {
     const u64 s = size(i);
     const bool gpu = i >= virtuals;
     const std::optional<usize> at =
-        s < kBig ? st.slots(t, slots_for(s), gpu) : st.block(round64k(s), gpu ? Kind::Gpu : Kind::Cpu);
+        s < kBig ? st.slots(t, slots_for(s), gpu, page_limit, total) : st.block(round64k(s), gpu ? Kind::Gpu : Kind::Cpu);
     if (!at) break;
     set_field(map, i, 1, *at);
     done += 1;
@@ -983,6 +1097,7 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
     }
   }
   t.peak();
+  if (burst && t.used() > budget) g_burst_bins[map_bin(total)].fetch_add(1, std::memory_order_relaxed);
   // The title's map takes its first chunk's address as its base (whatever
   // +24 holds when the map is empty).
   std::memcpy(map + 8, map + 24, 8);
@@ -1062,11 +1177,31 @@ std::optional<std::array<u64, 3>> pressure_sample() {
 
 void line(f64 frames) {
   if (g_arena[1].load(std::memory_order_relaxed) == 0) return;
-  const std::array<u64, kCounts> n = take_counts();
+  MapSizes sizes;
+  const std::array<u64, kCounts> n = take_counts(&sizes);
   std::array<f64, kCounts> c{};
   for (usize i = 0; i < kCounts; ++i) c[i] = static_cast<f64>(n[i]) / frames;
   const auto mb = [](u64 b) { return static_cast<f64>(b) / static_cast<f64>(1 << 20); };
   const Refused refused{n[kRefusedBudget], n[kRefusedBudgetBytes], n[kRefusedRoom], n[kRefusedRoomBytes]};
+  if (submit_profile::enabled() && frames > 0) {
+    const auto parks = g_parks.exchange(0, std::memory_order_relaxed);
+    const auto wakes = g_park_wakes.exchange(0, std::memory_order_relaxed);
+    const auto ns = g_park_ns.exchange(0, std::memory_order_relaxed);
+    const auto& r = sizes.refused;
+    const auto& b = sizes.burst;
+    if (n[kRefusedBudget] || sizes.burst_total)
+      log_text(Level::Info, kModule,
+               std::format("pager map sizes KiB (<=256,<=512,<=1024,<=2048,<=4096,<=8192,>8192): "
+                           "budget_refused=[{} {} {} {} {} {} {}] burst_admitted=[{} {} {} {} {} {} {}]",
+                           r[0], r[1], r[2], r[3], r[4], r[5], r[6], b[0], b[1], b[2], b[3], b[4], b[5], b[6]));
+    log_text(Level::Info, kModule,
+             std::format("pager over {:.0f} frames: budget_refusals={} room_refusals={} parks={} free_wakes={} "
+                         "park_thread_ms={:.3f} reused_maps={} burst_maps={} burst_room={}",
+                         frames, n[kRefusedBudget], n[kRefusedRoom], parks, wakes, static_cast<f64>(ns) / 1e6,
+                         g_reuse_hits.exchange(0, std::memory_order_relaxed),
+                         sizes.burst_total,
+                         g_burst_ceiling.load(std::memory_order_relaxed) != 0 && burst_room()));
+  }
   std::optional<std::pair<Refused, std::optional<SteadyClock::duration>>> said;
   if (must_note(refused, g_refusals_held.load(std::memory_order_relaxed))) {
     const std::lock_guard guard(g_refusals_mu);

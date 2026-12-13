@@ -332,12 +332,21 @@ TEST(gpu_mips_an_in_place_handle_grows_by_a_card_copy_and_its_textures_are_kept)
   CK(md::sizes().stored == 2 && md::sizes().kept == 1 && mp::kept_bytes() > 0);
   // Another handle of the same content from level 3 takes it with no read.
   range.texinfo = 0x3000;
-  const u64 other = mp::hand_out(range);
+  const u64 other = [&] {
+    const mp::ReplacementScope replacing;
+    return mp::hand_out(range);
+  }();
+  CK(!mp::replacing);
   CK(!mp::wants_reads(other) && md::sizes().kept == 0 && mp::kept_bytes() == 0);
   mp::issued(other);
   ops = mp::take();
   REQUIRE(ops.size() == 1 && ops[0].kind == mp::Op::Kind::Shows);
   CK(ops[0].into == low && ops[0].handle == other);
+  if (ops[0].promotion.replacement) {
+    CK(ops[0].promotion.start != mp::MipClock::time_point{});
+    mp::sent(other, 1, ops[0].promotion);
+    mp::submission();
+  }
   CK(tx::lookup(view_at(key, other, 3)).hosted == low);
   // A read made for such a change is a premise broken.
   mp::set_levels(other, 3);

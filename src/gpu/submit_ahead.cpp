@@ -1,4 +1,5 @@
 #include "larp/gpu/submit_ahead.h"
+#include "larp/gpu/record_samples.h"
 
 #include <windows.h>
 
@@ -114,6 +115,8 @@ void Line::drain() {
   std::unique_lock lock(mutex_);
   // Snapshot the last published ticket, even if its item is already in flight.
   const u64 target = pushed_;
+  if (done_ >= target) return;
+  const record_samples::Scope timing(record_samples::Phase::Drain);
   ran_.wait(lock, [&] { return done_ >= target; });
 }
 

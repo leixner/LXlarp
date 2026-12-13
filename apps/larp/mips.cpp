@@ -59,6 +59,7 @@
 // bits 0-2, one more when the class key is 0x10000000 or above); a count of
 // `k` levels starts at entry `E - k`. Branch labels are the title's addresses.
 #include "mips.h"
+#include "larp/gpu/mip_trace.h"
 
 #include <intrin.h>
 
@@ -710,6 +711,42 @@ void drop_levels(const At& t, uptr texinfo, Entry entry, i32& counter) {
   slot.set_resident(0);
 }
 
+// The stream tick holds the title's mip lock. A new handle can be
+// a promotion too, which the renderer alone cannot distinguish.
+void trace_levels(u32 cur, u32 w, u32 n, Class klass, bool first_entry) {
+  static const bool trace = [] {
+    const char* const v = std::getenv("LARP_MIP_STATS");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  if (trace) {
+    struct Counts {
+      u64 first = 0, whole = 0, transition = 0, inplace = 0, finest = 0, drops = 0;
+    };
+    static Counts counts;
+    if (w > cur) {
+      if (!cur) ++counts.first;
+      else if (n >= w) ++counts.whole;
+      else if (n >= cur) ++counts.transition;
+      else ++counts.inplace;
+      counts.finest += klass.first(w) == 0;
+    } else if (cur > w) {
+      ++counts.drops;
+    }
+    if (first_entry) {
+      using Clock = std::chrono::steady_clock;
+      static auto next = Clock::now();
+      const auto now = Clock::now();
+      if (now >= next) {
+        next = now + std::chrono::seconds(2);
+        say(Level::Info, "mip jobs: first_residency={} whole_upgrade={} whole_to_inplace={} inplace_upgrade={} "
+                         "loads_to_zero={} drops={}", counts.first, counts.whole, counts.transition,
+            counts.inplace, counts.finest, counts.drops);
+        counts = {};
+      }
+    }
+  }
+}
+
 // In place of `tex_mip_residency_update_q(job) -> issued seq` 0x140122CE0,
 // with `tex_mip_drop_levels_q`, `tex_mip_commit_levels_q` and
 // `tex_mip_create_texture_fresh_range_q`, which only it calls: the job's
@@ -750,7 +787,8 @@ u64 residency_update(u64 job_at) {
     t.pool_release(static_cast<u64>(static_cast<i64>(bytes)));
   }
   {
-    u32 i = get<u32>(job + 0x68);
+    const u32 first_entry = get<u32>(job + 0x68);
+    u32 i = first_entry;
     const u32 write_at = get<u32>(job + 0x6C);
     if (write_at != i) {
       const uptr ring = get<uptr>(job + 0x60);
@@ -761,6 +799,7 @@ u64 residency_update(u64 job_at) {
         const uptr texinfo = entry.texinfo();
         const Class klass = t.klass(texinfo);
         const u32 cur = entry.cur(), w = entry.wanted(), n = klass.n();
+        trace_levels(cur, w, n, klass, i == first_entry);
         if (cur >= w) {
           // 0x140122E98: a drop to a coarser whole set (or the same): one
           // read of the set into a new whole range.
@@ -796,12 +835,14 @@ u64 residency_update(u64 job_at) {
             entry.set_memory(texture);
           } else if (n >= w) {
             // 0x140123015: whole -> whole.
+            const gpu::mips::ReplacementScope replacing;
             const u32 size = t.round_size(klass.page_bytes(klass.first(w)));
             const u64 handle =
                 hand_out_whole(t, texinfo, klass, klass.first(w), size, t.name_hash(texinfo), counter);
             entry.set_memory(handle);
           } else if (n >= cur) {
             // 0x140122E62: whole -> in place.
+            const gpu::mips::ReplacementScope replacing;
             const u64 hash = t.name_hash(texinfo);
             const u64 handle = hand_out(t, Kind::InPlace, texinfo, klass, klass.first(w), klass.size(), hash);
             entry.set_memory(handle);

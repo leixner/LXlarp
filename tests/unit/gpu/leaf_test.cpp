@@ -43,6 +43,17 @@ TEST(gpu_rect_list_fourth_corner) {
   CHECK(out[5].c[0] == 100 && out[5].c[1] == 50 && out[5].c[3] == 255);
 }
 
+TEST(gpu_sampler_detail_filter_respects_specialized_samplers) {
+  using gpu::sampler::detail_filter;
+  CHECK(detail_filter(0x15, 1, 1, 0, 8, 1));
+  CHECK(detail_filter(0x55, 1, 1, 0, 8, 2));
+  CHECK(!detail_filter(0x55, 1, 1, 0, 8, 8));
+  CHECK(!detail_filter(0x15, 1, 3, 0, 8, 1));
+  CHECK(!detail_filter(0x15, 1, 1, 0, 0, 1));
+  CHECK(!detail_filter(0x95, 1, 1, 0, 8, 1));
+  CHECK(!detail_filter(0, 1, 1, 0, 8, 1));
+}
+
 TEST(gpu_sampler_from_console_words) {
   std::array<u32, 27> w{};
   w[1] = 1;  // bilinear magnification

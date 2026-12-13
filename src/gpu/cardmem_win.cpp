@@ -61,7 +61,10 @@ std::atomic<u8> g_by_budget{0};
 // after kHeld where none begins).
 std::pair<std::optional<Figures>, u64> look() {
   // Before the look is kept: a later caller with a host gets its own.
-  if (g_hooks.host_initialized == nullptr || !g_hooks.host_initialized()) return {std::nullopt, 0};
+  if (g_hooks.host_initialized == nullptr || !g_hooks.host_initialized()) {
+    pager::stream_headroom(0);
+    return {std::nullopt, 0};
+  }
   const u64 frame = frame::current();
   const std::lock_guard lock(g_look_lock);
   Look& l = g_look;
@@ -70,6 +73,12 @@ std::pair<std::optional<Figures>, u64> look() {
   l.figures.reset();
   if (std::array<u64, 4> v{}; g_hooks.host_video_memory != nullptr && g_hooks.host_video_memory(&v))
     l.figures = detail::figures_of(v[0], v[1], asked);
+  u64 spare = 0;
+  if (l.figures && l.figures->used < l.figures->target()) {
+    const u64 room = l.figures->target() - l.figures->used;
+    if (room > l.figures->reserve()) spare = room - l.figures->reserve();
+  }
+  pager::stream_headroom(spare);
   if (l.figures) {
     // LarpCity Neo: the reservation (LARP_NEO_CARD_RESERVE, common/0002) and the advisor's line (common/0003).
     neo::card::looked(l.figures->system, l.figures->target());
@@ -261,6 +270,8 @@ void reset() {
   {
     const std::lock_guard lock(g_look_lock);
     g_look = Look{};
+    // The sample survives pager resets for as long as look() may reuse it.
+    pager::stream_headroom(0);
   }
   g_placed_since.store(0, std::memory_order_relaxed);
   g_by_budget.store(0, std::memory_order_release);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <format>
 #include <mutex>
 #include <set>
@@ -101,37 +102,53 @@ void CALLBACK make_mirror_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) n
 // The drain owns the handles until every callback has returned. Windows'
 // thread pool reuses its workers across drains, avoiding a fresh OS thread
 // for every streamed texture batch. The caller also claims chunks.
-void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool log_first) {
-  constexpr usize kFewest = 16;
-  if (handles.size() < kFewest || !parallel_mirrors_enabled()) {
+void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool drain) {
+  if (handles.empty()) return;
+  using Clock = std::chrono::steady_clock;
+  const bool measure = submit_profile::enabled();
+  const auto start = measure ? Clock::now() : Clock::time_point{};
+  const auto record = [&](usize workers, Clock::time_point join) {
+    if (!measure) return;
+    const auto end = Clock::now();
+    using Ns = std::chrono::nanoseconds;
+    submit_profile::mirror_batch(drain, handles.size(), workers,
+        static_cast<u64>(std::chrono::duration_cast<Ns>(end - start).count()),
+        workers ? static_cast<u64>(std::chrono::duration_cast<Ns>(end - join).count()) : 0);
+  };
+  if (handles.size() < 16 || !parallel_mirrors_enabled()) {
     for (u64 handle : handles) fn(handle);
+    record(0, {});
     return;
   }
-
+  static const bool compact = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_MIRROR_COMPACT", value, sizeof value) == 1 && value[0] == '1';
+  }();
   MirrorBatch batch{handles, fn};
   std::array<PTP_WORK, 4> work{};
   const usize target = handles.size() >= 32 ? work.size() : usize{2};
   usize submitted = 0;
   for (; submitted < target; ++submitted) {
-    work[submitted] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
-    if (work[submitted] == nullptr) break;
-    SubmitThreadpoolWork(work[submitted]);
-  }
-
-  if (submitted == 0) {
-    make_mirror_chunks(batch);
-    return;
+    const usize slot = compact ? 0 : submitted;
+    if (!work[slot]) work[slot] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
+    if (!work[slot]) break;
+    SubmitThreadpoolWork(work[slot]);
   }
   make_mirror_chunks(batch);
-  for (usize i = 0; i < submitted; ++i) {
-    WaitForThreadpoolWorkCallbacks(work[i], FALSE);
+  const auto join = measure ? Clock::now() : Clock::time_point{};
+  // All chunks have been claimed. Cancel only unstarted callbacks, then
+  // join active callbacks before releasing the batch and its handles.
+  const usize objects = compact && submitted ? 1 : submitted;
+  for (usize i = 0; i < objects; ++i) {
+    WaitForThreadpoolWorkCallbacks(work[i], compact ? TRUE : FALSE);
     CloseThreadpoolWork(work[i]);
   }
-  if (log_first) {
+  record(submitted, join);
+  if (drain && submitted) {
     static std::once_flag first;
     std::call_once(first, [&] {
-      log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
-                                                         handles.size(), submitted));
+      log_text(Level::Info, "larp_gpu::host",
+               std::format("parallel mirror batch: {} handles, {} callbacks, compact={}", handles.size(), submitted, compact));
     });
   }
 }
@@ -343,7 +360,12 @@ void mips_send(Host& host, u64 number) {
   ListRef list = std::move(got->list);
   got.reset();
   l().layer(list.get(), true, "layer: mip handles' copies");
-  std::vector<std::pair<u64, HostedRef>> shows;
+  struct Show {
+    u64 handle;
+    HostedRef hosted;
+    mips::Promotion promotion;
+  };
+  std::vector<Show> shows;
   std::vector<texevents::ResourceRef> buffers;
   // The list's last submission finished; live textures and upload buffers (retired below, held until then),
   // footprints and subresources inside them.
@@ -380,7 +402,7 @@ void mips_send(Host& host, u64 number) {
         }
         case Kind::Shows: {
           (void)find(op.into);
-          shows.emplace_back(op.handle, op.into);
+          shows.push_back({op.handle, op.into, op.promotion});
           break;
         }
       }
@@ -394,13 +416,13 @@ void mips_send(Host& host, u64 number) {
     return;
   }
   for (const Seen& each : seen) t().hosted_drained(each.hosted);
-  for (const auto& [handle, hosted] : shows) {
+  for (const auto& [handle, hosted, promotion] : shows) {
     t().hosted_set_sent(hosted, number);
     // One exchanged with no drain's copies behind it waited behind the handle's entry: it is the entry from here on,
     // before the handle's slots are made again below.
     t().handle_sent(handle, hosted);
     // A loaded handle's upload is on the queue ahead of anything sent from here on (mips::level_image).
-    t().mips_sent(handle);
+    t().mips_sent(handle, number, promotion);
   }
   keep_sent(host, number, std::move(list), std::move(lease));
   // Until this submission has finished (it is counted started).
@@ -427,7 +449,7 @@ void mips_send(Host& host, u64 number) {
   ops.clear();
   if (!parallel_mirrors_enabled()) {
     for (auto& each : shows) {
-      auto [handle, hosted] = std::move(each);
+      auto [handle, hosted, promotion] = std::move(each);
       const std::vector<u64> slots = t().slots_showing(handle);
       t().mips_remade(slots.size());
       for (const u64 slot : slots) t().remake(slot);
@@ -435,7 +457,7 @@ void mips_send(Host& host, u64 number) {
   } else {
     std::vector<u64> remakes;
     for (auto& each : shows) {
-      auto [handle, hosted] = std::move(each);
+      auto [handle, hosted, promotion] = std::move(each);
       const std::vector<u64> slots = t().slots_showing(handle);
       t().mips_remade(slots.size());
       remakes.insert(remakes.end(), slots.begin(), slots.end());

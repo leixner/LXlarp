@@ -1,6 +1,7 @@
 // draw.rs's State::draw and State::draw_indexed (gpu-draw-9a) with the
 // layer's modules. See draw_draw.h.
 #include "larp/gpu/draw_draw.h"
+#include "larp/gpu/record_samples.h"
 
 #include <atomic>
 #include <memory>
@@ -92,12 +93,14 @@ struct DrawReal {
 }  // namespace
 
 void draw(State& state, const HostList* list, u32 vertices, u32 instances, u32 first, u32 first_instance) {
+  const record_samples::Scope timing(record_samples::Phase::Draw);
   DrawReal a;
   draw_by(a, state, list, vertices, instances, first, first_instance);
 }
 
 void draw_indexed(State& state, const HostList* list, u32 indices, u32 instances, u32 first, i32 base,
                   u32 first_instance) {
+  const record_samples::Scope timing(record_samples::Phase::Draw);
   DrawReal a;
   draw_indexed_by(a, state, list, indices, instances, first, base, first_instance);
 }

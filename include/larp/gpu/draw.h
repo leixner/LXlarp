@@ -432,6 +432,8 @@ struct TableConstants {
 
 struct Built {
   FlatMap<u32, TableConstants> constants;
+  // Only a complete build of a unique layout can map a twin to its first entry.
+  bool unique_slots = false;
   bool made = false;
   u64 part = 0;
   u64 list = 0;

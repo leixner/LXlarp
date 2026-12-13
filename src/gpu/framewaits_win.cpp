@@ -1,5 +1,6 @@
 #include "larp/gpu/framewaits.h"
 
+#include <windows.h>
 #include <algorithm>
 #include <atomic>
 #include <format>
@@ -9,7 +10,58 @@
 #include "larp/gpu/fence.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/queue.h"
+#include "larp/gpu/record_samples.h"
 #include "larp/gpu/submit_profile.h"
+
+namespace larp::gpu::record_samples {
+namespace {
+struct alignas(64) Summary {
+  std::atomic<u64> count{0}, ns{0}, over100us{0};
+};
+std::array<Summary, static_cast<usize>(Phase::Count)> stats{};
+}  // namespace
+
+bool enabled() noexcept {
+  static const bool on = [] {
+    char value[2]{};
+    return submit_profile::enabled() && GetEnvironmentVariableA("LARP_RECORD_SAMPLES", value, 2) == 1 && value[0] == '1';
+  }();
+  return on;
+}
+
+bool pick() noexcept {
+  // Avoid aliasing repeated draw sequences by sampling at irregular intervals.
+  thread_local u32 state = GetCurrentThreadId() | 1u;
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  return (state & 63u) == 0;
+}
+
+void add(Phase phase, u64 ns) noexcept {
+  auto& s = stats[static_cast<usize>(phase)];
+  s.ns.fetch_add(ns, std::memory_order_relaxed);
+  if (ns >= 100000) s.over100us.fetch_add(1, std::memory_order_relaxed);
+  s.count.fetch_add(1, std::memory_order_relaxed);
+}
+
+void report() {
+  if (!enabled()) return;
+  constexpr std::array names{"direct_draw", "bind", "table_lists", "blocked_drain"};
+  static_assert(names.size() == stats.size());
+  for (usize i = 0; i < stats.size(); ++i) {
+    auto& s = stats[i];
+    const u64 n = s.count.exchange(0, std::memory_order_relaxed);
+    if (!n) continue;
+    const u64 ns = s.ns.exchange(0, std::memory_order_relaxed);
+    const u64 slow = s.over100us.exchange(0, std::memory_order_relaxed);
+    log_text(Level::Info, "larp_gpu::record_samples",
+             std::format("{} samples={} inclusive_us={:.2f} mean_us={:.3f} ge100us={} rate=1/{}", names[i], n,
+                         static_cast<double>(ns) / 1000, static_cast<double>(ns) / (1000.0 * n), slow,
+                         i == static_cast<usize>(Phase::Drain) ? 1 : 64));
+  }
+}
+}  // namespace larp::gpu::record_samples
 
 namespace larp::gpu::framewaits {
 
@@ -41,7 +93,25 @@ bool times() {
 // Keep the legacy report at 48 bins. Slow frames need a longer window
 // to distinguish recording and submission in the second half of a frame.
 constexpr usize kSubmitSlices = 128;
-std::array<std::array<std::atomic<u64>, kSubmitSlices>, 2> g_after_present{};
+// Bounded stripes avoid bouncing the current millisecond between cores.
+// Counters remain atomic for concurrent drains, thread churn and collisions.
+struct alignas(64) Timeline {
+  std::array<std::array<std::atomic<u64>, kSubmitSlices>, 2> rows{};
+};
+std::array<Timeline, 32> g_after_present{};
+bool striped_timeline() {
+  static const bool striped = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_OPT_TIMELINE_STRIPES", value, 2) == 1 && value[0] == '1';
+  }();
+  return striped;
+}
+Timeline& timeline() {
+  if (!striped_timeline()) return g_after_present.front();
+  static std::atomic<usize> next{0};
+  thread_local const usize slot = next.fetch_add(1, kRelaxed) % g_after_present.size();
+  return g_after_present[slot];
+}
 
 // When the title's last present began, in nanoseconds since `now`'s first
 // call.
@@ -156,7 +226,7 @@ void happened(Then what) {
   const u64 at = now();
   const u64 present = g_present_at.load(kRelaxed);
   const u64 ms = (at > present ? at - present : 0) / 1'000'000;
-  g_after_present[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
+  timeline().rows[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
 }
 
 bool begin(Call what) {
@@ -240,14 +310,19 @@ void title_sleep(uptr at, u32 ms, void (*sleep)(u32 ms)) {
 }
 
 void report(f64 frames) {
+  record_samples::report();
   sleeps(frames);
   std::array<u64, kSubmitSlices> draws{};
   std::array<u64, kSubmitSlices> executes{};
   const bool extended = submit_profile::enabled();
-  for (usize i = 0; i < kSubmitSlices; ++i) {
-    const usize bin = extended ? i : std::min(i, kSlices - 1);
-    draws[bin] += g_after_present[0][i].exchange(0, kRelaxed);
-    executes[bin] += g_after_present[1][i].exchange(0, kRelaxed);
+  const usize stripes = striped_timeline() ? g_after_present.size() : 1;
+  for (usize j = 0; j < stripes; ++j) {
+    auto& stripe = g_after_present[j];
+    for (usize i = 0; i < kSubmitSlices; ++i) {
+      const usize bin = extended ? i : std::min(i, kSlices - 1);
+      draws[bin] += stripe.rows[0][i].exchange(0, kRelaxed);
+      executes[bin] += stripe.rows[1][i].exchange(0, kRelaxed);
+    }
   }
   if (extended) {
     log_text(Level::Info, kModule,
@@ -365,8 +440,9 @@ std::optional<std::string> frame_line(const std::array<std::array<u64, 3>, kCall
 }
 
 void reset() {
-  for (auto& row : g_after_present)
-    for (auto& c : row) c.store(0, kRelaxed);
+  for (auto& stripe : g_after_present)
+    for (auto& row : stripe.rows)
+      for (auto& c : row) c.store(0, kRelaxed);
   g_present_at.store(0, kRelaxed);
   for (auto& row : g_in)
     for (auto& c : row) c.store(0, kRelaxed);
@@ -418,7 +494,8 @@ std::vector<std::pair<uptr, PlaceSums>> place_sums() {
 
 u64 happened_total(Then what) noexcept {
   u64 total = 0;
-  for (const auto& c : g_after_present[static_cast<usize>(what)]) total += c.load(kRelaxed);
+  for (const auto& stripe : g_after_present)
+    for (const auto& c : stripe.rows[static_cast<usize>(what)]) total += c.load(kRelaxed);
   return total;
 }
 

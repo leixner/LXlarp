@@ -39,6 +39,8 @@
 // the upload memory are texevents'.
 #pragma once
 
+#include "larp/gpu/mip_trace.h"
+
 #include <array>
 #include <map>
 #include <memory>
@@ -174,6 +176,7 @@ struct Op {
   std::vector<std::pair<u32, texevents::PlacedFootprint>> copies;
   std::vector<std::pair<u32, u32>> subresources;
   u64 handle = 0;
+  Promotion promotion{};
 };
 // What waits for the submission about to start, in order.
 [[nodiscard]] std::vector<Op> take();
@@ -223,7 +226,7 @@ void object_mapped(u64 handle);
 void arena_texture(u64 address, bool is_view, const resource::Words& desc);
 void placed_arena_textures(std::span<const std::pair<usize, usize>> chunks);
 // The drain sent the uploads queued ahead of `handle`'s exchange.
-void sent(u64 handle);
+void sent(u64 handle, u64 number = 0, Promotion promotion = {});
 // A reader's plain image of title level `level` of loaded handle `handle`.
 [[nodiscard]] std::optional<CpuImage> level_image(u64 handle, u32 level);
 [[nodiscard]] std::shared_ptr<const std::vector<u8>> placed_row_prefix(u64 handle, usize len);

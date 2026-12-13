@@ -2390,21 +2390,24 @@ namespace {
 // LARP_OPT_RECORD_PRIORITY=ab: whether the recording threads run raised until the next frame-rate line.
 std::atomic<bool> g_record_priority_phase{true};
 
-bool record_priority_wanted() {
-  switch (perf_flags::opt_record_priority()) {
+bool record_priority_wanted(u8 mode) {
+  switch (mode) {
     case 0: return false;
-    case 1: return true;
+    case 1:
+    case 3: return true;
     default: return g_record_priority_phase.load(std::memory_order_relaxed);
   }
 }
 }  // namespace
 
 void recording_priority() {
-  if (perf_flags::opt_record_priority() == 0) return;
-  const bool want = record_priority_wanted();
+  const u8 mode = perf_flags::opt_record_priority();
+  if (mode == 0) return;
+  const bool want = record_priority_wanted(mode);
+  const int target = mode == 3 ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_HIGHEST;
   // Not looked at yet.
   constexpr int kUnseen = INT_MIN;
-  // At HIGHEST or above already, or its priority unreadable: left as it is for the run.
+  // At the target or above already, or its priority unreadable: left as it is for the run.
   constexpr int kLeft = INT_MAX;
   // kUnseen, kLeft, or the priority the thread had when it was raised.
   thread_local int raised_from = kUnseen;
@@ -2416,13 +2419,14 @@ void recording_priority() {
   if (want && was == kUnseen) {
     // THREAD_PRIORITY_ERROR_RETURN is INT_MAX: left alone.
     const int now = GetThreadPriority(thread);
-    const bool raised = now < THREAD_PRIORITY_HIGHEST && SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST) != 0;
+    const bool raised = now < target && SetThreadPriority(thread, target) != 0;
     raised_from = raised ? now : kLeft;
     // Once a thread: which threads these are, for a trace of the scheduler beside the log.
     if (!std::exchange(named, true)) {
       log_text(Level::Info, "larp_gpu::list",
                std::format("recording threads: a thread that records the title's lists {} thread={} priority={}",
-                           raised ? "raised to HIGHEST" : "left as it is", GetCurrentThreadId(), now));
+                           raised ? (mode == 3 ? "raised to ABOVE_NORMAL" : "raised to HIGHEST") : "left as it is",
+                           GetCurrentThreadId(), now));
     }
   } else if (!want && was != kUnseen && SetThreadPriority(thread, was) != 0) {
     raised_from = kUnseen;
