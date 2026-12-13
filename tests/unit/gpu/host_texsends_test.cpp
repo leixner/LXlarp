@@ -129,7 +129,7 @@ ho::TexSendCalls texsends() {
   ho::TexSendCalls c;
   c.mips_submission = [] {};
   c.mips_take = [] { return std::exchange(g_ops, {}); };
-  c.mips_sent = [](u64 handle) { say(std::format("mips sent {}", handle)); };
+  c.mips_sent = [](u64 handle, u64, larp::gpu::mips::Promotion) { say(std::format("mips sent {}", handle)); };
   c.mips_remade = [](u64) {};
   c.tex_take = [] { return std::exchange(g_drained, std::nullopt); };
   c.tex_due = [] { return std::vector<u64>{}; };

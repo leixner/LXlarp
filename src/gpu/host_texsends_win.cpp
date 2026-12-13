@@ -57,7 +57,7 @@ TexSendCalls real_texsend_calls() noexcept {
   c.upload_copies = [](const texevents::Upload& upload) { return upload.copies(); };
   c.mips_submission = [] { mips::submission(); };
   c.mips_take = [] { return mips::take(); };
-  c.mips_sent = [](u64 handle) { mips::sent(handle); };
+  c.mips_sent = [](u64 handle, u64 number, mips::Promotion p) { mips::sent(handle, number, p); };
   c.mips_remade = [](u64 n) { mips::remade(n); };
   c.mirror_now = [](u64 handle) { descriptor::mirror_now(handle); };
   c.unmake_shown = [](u64 handle, ID3D12Resource* texture) { return descriptor::unmake_shown(handle, texture); };

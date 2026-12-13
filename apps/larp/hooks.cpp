@@ -784,7 +784,11 @@ u64 view_pool_freed(u64 slot) {
 // In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 // the title's band less the levels the texture detail asks for.
 u32 stream_band(float d2, const float* thresholds, u32 n, float scale) {
-  return stream_band_of(d2, thresholds, n, scale, layer::cardmem_texture_drop());
+  static const bool near_detail = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_MIP_NEAR", value, sizeof value) == 1 && value[0] == '1';
+  }();
+  return stream_band_of(d2, thresholds, n, scale, layer::cardmem_texture_drop(), near_detail);
 }
 
 // ---------------------------------------------------------------- settings
@@ -1014,13 +1018,16 @@ std::vector<std::pair<uptr, usize>> physical_chunks(const u8* map) {
 // every distance. The title drops the levels through its own jobs and sets
 // its own views; a texture whose class has fewer levels is capped by the
 // title after this, as before.
-u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 drop) noexcept {
+u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 drop, bool near_detail) noexcept {
   const float x = d2 * scale;
   // With none the title reads nothing (the pointer need not be one).
   u32 i = 0;
   if (n != 0) {
     while (i < n && !(thresholds[i] > x)) ++i;
   }
+  // Extend only the two closest transitions by ~10% in distance.
+  // Never bring distant textures into range or override a coarser menu setting.
+  if (near_detail && !drop && (i == 1 || i == 2) && thresholds[i - 1] > x / 1.21F) --i;
   const u32 band = i >= 3 ? 0 : 3 - i;
   return drop >= band ? 0 : band - drop;
 }

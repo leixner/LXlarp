@@ -343,7 +343,12 @@ void mips_send(Host& host, u64 number) {
   ListRef list = std::move(got->list);
   got.reset();
   l().layer(list.get(), true, "layer: mip handles' copies");
-  std::vector<std::pair<u64, HostedRef>> shows;
+  struct Show {
+    u64 handle;
+    HostedRef hosted;
+    mips::Promotion promotion;
+  };
+  std::vector<Show> shows;
   std::vector<texevents::ResourceRef> buffers;
   // The list's last submission finished; live textures and upload buffers (retired below, held until then),
   // footprints and subresources inside them.
@@ -380,7 +385,7 @@ void mips_send(Host& host, u64 number) {
         }
         case Kind::Shows: {
           (void)find(op.into);
-          shows.emplace_back(op.handle, op.into);
+          shows.push_back({op.handle, op.into, op.promotion});
           break;
         }
       }
@@ -394,13 +399,13 @@ void mips_send(Host& host, u64 number) {
     return;
   }
   for (const Seen& each : seen) t().hosted_drained(each.hosted);
-  for (const auto& [handle, hosted] : shows) {
+  for (const auto& [handle, hosted, promotion] : shows) {
     t().hosted_set_sent(hosted, number);
     // One exchanged with no drain's copies behind it waited behind the handle's entry: it is the entry from here on,
     // before the handle's slots are made again below.
     t().handle_sent(handle, hosted);
     // A loaded handle's upload is on the queue ahead of anything sent from here on (mips::level_image).
-    t().mips_sent(handle);
+    t().mips_sent(handle, number, promotion);
   }
   keep_sent(host, number, std::move(list), std::move(lease));
   // Until this submission has finished (it is counted started).
@@ -427,7 +432,7 @@ void mips_send(Host& host, u64 number) {
   ops.clear();
   if (!parallel_mirrors_enabled()) {
     for (auto& each : shows) {
-      auto [handle, hosted] = std::move(each);
+      auto [handle, hosted, promotion] = std::move(each);
       const std::vector<u64> slots = t().slots_showing(handle);
       t().mips_remade(slots.size());
       for (const u64 slot : slots) t().remake(slot);
@@ -435,7 +440,7 @@ void mips_send(Host& host, u64 number) {
   } else {
     std::vector<u64> remakes;
     for (auto& each : shows) {
-      auto [handle, hosted] = std::move(each);
+      auto [handle, hosted, promotion] = std::move(each);
       const std::vector<u64> slots = t().slots_showing(handle);
       t().mips_remade(slots.size());
       remakes.insert(remakes.end(), slots.begin(), slots.end());

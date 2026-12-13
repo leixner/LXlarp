@@ -8,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <limits>
 
@@ -21,6 +22,22 @@ namespace larp::gpu::descriptor::host {
 bool in_texture_desc(const D3D12_RESOURCE_DESC& d, const std::array<u32, 10>& words, usize at, bool unordered);
 
 namespace {
+void apply_detail_filter(D3D12_SAMPLER_DESC& d) {
+  static const bool enabled = [] {
+    const char* v = std::getenv("LARP_TEXTURE_AF4");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  if (enabled && sampler::detail_filter(d.Filter, d.AddressU, d.AddressV, d.MinLOD, d.MaxLOD, d.MaxAnisotropy)) {
+    static const bool reported = [] {
+      log_text(Level::Info, "larp_gpu::descriptor", "texture filtering: applying 4x AF to eligible dynamic wrap samplers");
+      return true;
+    }();
+    (void)reported;
+    d.Filter = D3D12_FILTER_ANISOTROPIC;
+    d.MaxAnisotropy = 4;
+  }
+}
+
 
 static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) == 40 && sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) == 40);
 static_assert(sizeof(D3D12_SAMPLER_DESC) == sizeof(std::array<u32, 13>));
@@ -1274,7 +1291,7 @@ std::optional<MadeView> make(const View& v, usize at) {
     // 13 words in the host's layout.
     D3D12_SAMPLER_DESC desc;
     std::memcpy(&desc, s->desc.data(), sizeof desc);
-    // A slot of our sampler heap.
+    apply_detail_filter(desc);
     dev->CreateSampler(&desc, cpu_handle(at));
     return MadeView{};
   }
@@ -1282,7 +1299,7 @@ std::optional<MadeView> make(const View& v, usize at) {
     const sampler::HostDesc console = sampler::console(s->desc);
     D3D12_SAMPLER_DESC desc;
     std::memcpy(&desc, &console, sizeof desc);
-    // A slot of our sampler heap.
+    apply_detail_filter(desc);
     dev->CreateSampler(&desc, cpu_handle(at));
     return MadeView{};
   }

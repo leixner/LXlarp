@@ -77,7 +77,7 @@ struct TexSendCalls {
   // mips::submission, take, sent, remade.
   void (*mips_submission)() = nullptr;
   std::vector<mips::Op> (*mips_take)() = nullptr;
-  void (*mips_sent)(u64 handle) = nullptr;
+  void (*mips_sent)(u64 handle, u64 number, mips::Promotion promotion) = nullptr;
   void (*mips_remade)(u64 n) = nullptr;
   // ---- descriptor, slotfree ----
   // descriptor::mirror_now, unmake_shown, remake(slot, By::Drain); slotfree::nulled.

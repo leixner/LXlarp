@@ -24,6 +24,13 @@ struct HostDesc {
 };
 static_assert(sizeof(HostDesc) == 52);
 
+// Only ordinary wrap/wrap trilinear or anisotropic samplers with a mip range.
+// Preserve point, comparison, reduction, clamped and fixed-level sampling.
+constexpr bool detail_filter(i32 filter, i32 u, i32 v, f32 low, f32 high, u32 ratio) noexcept {
+  return (filter == 0x15 || filter == 0x55) && u == 1 && v == 1 && high > low &&
+         (filter != 0x55 || ratio < 4);
+}
+
 // The console's sampler description (27 words): flags, magnification,
 // minification, mip and depth filters, filter mode, three address modes,
 // minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias and

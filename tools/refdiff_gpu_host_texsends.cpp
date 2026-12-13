@@ -446,7 +446,7 @@ ho::TexSendCalls stand_texsends() {
     say(std::format("mips::take {}", v.size()));
     return v;
   };
-  c.mips_sent = [](u64 handle) { say(std::format("mips::sent {}", handle)); };
+  c.mips_sent = [](u64 handle, u64, larp::gpu::mips::Promotion) { say(std::format("mips::sent {}", handle)); };
   c.mips_remade = [](u64 n) { say(std::format("mips::remade {}", n)); };
   c.mirror_now = [](u64 handle) {
     say(std::format("mirror_now {}", handle));

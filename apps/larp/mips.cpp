@@ -59,6 +59,7 @@
 // bits 0-2, one more when the class key is 0x10000000 or above); a count of
 // `k` levels starts at entry `E - k`. Branch labels are the title's addresses.
 #include "mips.h"
+#include "larp/gpu/mip_trace.h"
 
 #include <intrin.h>
 
@@ -834,12 +835,14 @@ u64 residency_update(u64 job_at) {
             entry.set_memory(texture);
           } else if (n >= w) {
             // 0x140123015: whole -> whole.
+            const gpu::mips::ReplacementScope replacing;
             const u32 size = t.round_size(klass.page_bytes(klass.first(w)));
             const u64 handle =
                 hand_out_whole(t, texinfo, klass, klass.first(w), size, t.name_hash(texinfo), counter);
             entry.set_memory(handle);
           } else if (n >= cur) {
             // 0x140122E62: whole -> in place.
+            const gpu::mips::ReplacementScope replacing;
             const u64 hash = t.name_hash(texinfo);
             const u64 handle = hand_out(t, Kind::InPlace, texinfo, klass, klass.first(w), klass.size(), hash);
             entry.set_memory(handle);
