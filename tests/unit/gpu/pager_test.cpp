@@ -530,6 +530,17 @@ TEST(gpu_pager_burst_sizes_are_disjoint_at_each_boundary) {
   CHECK(pd::map_bin(~u64{0}) == 6);
 }
 
+TEST(gpu_pager_raised_pool_requires_capacity_and_spare) {
+  constexpr u64 base = 2400 * kMib, own = 3500 * kMib, process = 7200 * kMib, physical = 8192 * kMib;
+  constexpr u64 reserve = 128 * kMib, spare = 400 * kMib + reserve + pd::kBurstGuard;
+  CHECK(pd::raised_pool(base, own, process, physical, spare, reserve) == 2800 * kMib);
+  CHECK(pd::raised_pool(base, own, process, physical, spare - 1, reserve) == base);
+  CHECK(pd::raised_pool(base, own, 6000 * kMib, physical, spare, reserve) == base);
+  CHECK(pd::raised_pool(base, own, process, 7000 * kMib, spare, reserve) == base);
+  CHECK(pd::raised_pool(base, 2700 * kMib, process, physical, spare, reserve) == base);
+  CHECK(pd::raised_pool(0, own, process, physical, spare, reserve) == 0);
+}
+
 TEST(gpu_pager_expanded_streaming_preserves_charge_and_headroom_limits) {
   const auto saved = gpu::cardmem::cardmem_hooks();
   gpu::cardmem::CardmemHooks card;
