@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <format>
 #include <mutex>
 #include <set>
@@ -101,37 +102,53 @@ void CALLBACK make_mirror_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) n
 // The drain owns the handles until every callback has returned. Windows'
 // thread pool reuses its workers across drains, avoiding a fresh OS thread
 // for every streamed texture batch. The caller also claims chunks.
-void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool log_first) {
-  constexpr usize kFewest = 16;
-  if (handles.size() < kFewest || !parallel_mirrors_enabled()) {
+void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool drain) {
+  if (handles.empty()) return;
+  using Clock = std::chrono::steady_clock;
+  const bool measure = submit_profile::enabled();
+  const auto start = measure ? Clock::now() : Clock::time_point{};
+  const auto record = [&](usize workers, Clock::time_point join) {
+    if (!measure) return;
+    const auto end = Clock::now();
+    using Ns = std::chrono::nanoseconds;
+    submit_profile::mirror_batch(drain, handles.size(), workers,
+        static_cast<u64>(std::chrono::duration_cast<Ns>(end - start).count()),
+        workers ? static_cast<u64>(std::chrono::duration_cast<Ns>(end - join).count()) : 0);
+  };
+  if (handles.size() < 16 || !parallel_mirrors_enabled()) {
     for (u64 handle : handles) fn(handle);
+    record(0, {});
     return;
   }
-
+  static const bool compact = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_MIRROR_COMPACT", value, sizeof value) == 1 && value[0] == '1';
+  }();
   MirrorBatch batch{handles, fn};
   std::array<PTP_WORK, 4> work{};
   const usize target = handles.size() >= 32 ? work.size() : usize{2};
   usize submitted = 0;
   for (; submitted < target; ++submitted) {
-    work[submitted] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
-    if (work[submitted] == nullptr) break;
-    SubmitThreadpoolWork(work[submitted]);
-  }
-
-  if (submitted == 0) {
-    make_mirror_chunks(batch);
-    return;
+    const usize slot = compact ? 0 : submitted;
+    if (!work[slot]) work[slot] = CreateThreadpoolWork(make_mirror_work, &batch, nullptr);
+    if (!work[slot]) break;
+    SubmitThreadpoolWork(work[slot]);
   }
   make_mirror_chunks(batch);
-  for (usize i = 0; i < submitted; ++i) {
-    WaitForThreadpoolWorkCallbacks(work[i], FALSE);
+  const auto join = measure ? Clock::now() : Clock::time_point{};
+  // All chunks have been claimed. Cancel only unstarted callbacks, then
+  // join active callbacks before releasing the batch and its handles.
+  const usize objects = compact && submitted ? 1 : submitted;
+  for (usize i = 0; i < objects; ++i) {
+    WaitForThreadpoolWorkCallbacks(work[i], compact ? TRUE : FALSE);
     CloseThreadpoolWork(work[i]);
   }
-  if (log_first) {
+  record(submitted, join);
+  if (drain && submitted) {
     static std::once_flag first;
     std::call_once(first, [&] {
-      log_text(Level::Info, "larp_gpu::host", std::format("parallel mirror batch: {} handles, {} callbacks",
-                                                         handles.size(), submitted));
+      log_text(Level::Info, "larp_gpu::host",
+               std::format("parallel mirror batch: {} handles, {} callbacks, compact={}", handles.size(), submitted, compact));
     });
   }
 }

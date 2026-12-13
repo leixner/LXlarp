@@ -28,6 +28,8 @@ struct Sample {
 bool enabled() noexcept;
 void publish(const Times& ns) noexcept;
 void report(f64 frames);
+// Separate descriptor drains from mip slot remakes. One update per nonempty batch.
+void mirror_batch(bool drain, usize handles, usize workers, u64 elapsed_ns, u64 join_ns) noexcept;
 
 // These detail the existing TextureSend total, including the open writes before SmallSend.
 enum class TexturePhase : usize { Mips, Take, Upload, Mirrors, Due, Linger, OpenWrites, Count };

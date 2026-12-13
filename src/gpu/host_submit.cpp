@@ -30,6 +30,10 @@ std::atomic<u64> count{0};
 constexpr std::array texture_names{"mips", "take", "upload", "mirrors", "due", "linger", "open_writes"};
 static_assert(texture_names.size() == static_cast<usize>(TexturePhase::Count));
 std::array<std::atomic<u64>, texture_names.size()> texture_times{};
+struct MirrorTotals {
+  std::atomic<u64> batches{0}, handles{0}, parallel{0}, elapsed{0}, join{0}, worst{0};
+};
+MirrorTotals mirror_totals[2];
 constexpr auto relaxed = std::memory_order_relaxed;
 }  // namespace
 
@@ -43,6 +47,17 @@ bool enabled() noexcept {
 
 void add_texture_time(TexturePhase phase, u64 ns) noexcept {
   texture_times[static_cast<usize>(phase)].fetch_add(ns, relaxed);
+}
+
+void mirror_batch(bool drain, usize handles, usize workers, u64 elapsed_ns, u64 join_ns) noexcept {
+  auto& m = mirror_totals[drain];
+  m.batches.fetch_add(1, relaxed);
+  m.handles.fetch_add(handles, relaxed);
+  if (workers) m.parallel.fetch_add(1, relaxed);
+  m.elapsed.fetch_add(elapsed_ns, relaxed);
+  m.join.fetch_add(join_ns, relaxed);
+  u64 prev = m.worst.load(relaxed);
+  while (prev < elapsed_ns && !m.worst.compare_exchange_weak(prev, elapsed_ns, relaxed)) {}
 }
 
 void publish(const Times& ns) noexcept {
@@ -74,6 +89,16 @@ void report(f64 frames) {
   for (usize i = 0; i < texture_names.size(); ++i)
     detail += std::format(" {}={:.3f}", texture_names[i], texture_times[i].exchange(0, relaxed) / 1e6 / frames);
   log_text(Level::Info, "larp_gpu::host", detail);
+  for (usize i = 0; i < 2; ++i) {
+    auto& m = mirror_totals[i];
+    const auto batches = m.batches.exchange(0, relaxed);
+    if (!batches) continue;
+    log_text(Level::Info, "larp_gpu::host",
+             std::format("mirror {}: batches={} parallel={} handles={} elapsed_ms={:.3f} join_ms={:.3f} worst_ms={:.3f}",
+                         i ? "drain" : "remake", batches, m.parallel.exchange(0, relaxed), m.handles.exchange(0, relaxed),
+                         m.elapsed.exchange(0, relaxed) / 1e6, m.join.exchange(0, relaxed) / 1e6,
+                         m.worst.exchange(0, relaxed) / 1e6));
+  }
 }
 }  // namespace larp::gpu::submit_profile
 

@@ -166,9 +166,9 @@ TEST(hooks_physical_chunks) {
 
 TEST(hooks_stream_band) {
   const float t[3] = {4.0F, 16.0F, 64.0F};
-  CHECK(hooks::stream_band_of(4.5F, t, 3, 1.0F, 0, true) == 3);
-  CHECK(hooks::stream_band_of(5.0F, t, 3, 1.0F, 0, true) == 2);
-  CHECK(hooks::stream_band_of(9.0F, t, 3, 2.0F, 0, true) == 2);
+  CHECK(hooks::stream_band_of(4.4F, t, 3, 1.0F, 0, true) == 3);
+  CHECK(hooks::stream_band_of(4.5F, t, 3, 1.0F, 0, true) == 2);
+  CHECK(hooks::stream_band_of(8.8F, t, 3, 2.0F, 0, true) == 2);
   CHECK(hooks::stream_band_of(65.0F, t, 3, 1.0F, 0, true) == 0);
   CHECK(hooks::stream_band_of(4.5F, t, 3, 1.0F, 1, true) == 1);
   CHECK(hooks::stream_band_of(4.5F, nullptr, 0, 1.0F, 0, true) == 3);

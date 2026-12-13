@@ -438,6 +438,7 @@ struct InFlightMip {
 };
 struct Mips {
   std::deque<InFlightMip> flights;
+  u64 sample_index[2]{};
   std::vector<Slot> slots;
   std::deque<u32> free;
   // By the address of their bytes.
@@ -449,6 +450,14 @@ std::mutex g_mu;
 bool mip_stats_on() {
   static const bool enabled = [] {
     const char* const v = std::getenv("LARP_MIP_STATS");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return enabled;
+}
+// Sample each promotion path independently. Keep the event counters exact.
+bool sample_fences() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("LARP_MIP_SAMPLE");
     return v && std::strcmp(v, "1") == 0;
   }();
   return enabled;
@@ -1833,7 +1842,8 @@ void placed_arena_textures(std::span<const std::pair<usize, usize>> chunks) {
 
 void sent(u64 handle, u64 number, Promotion promotion) {
   const std::lock_guard lock(g_mu);
-  if (promotion.start != MipClock::time_point{}) {
+  if (promotion.start != MipClock::time_point{} &&
+      (!sample_fences() || (mips_locked().sample_index[promotion.replacement]++ % 16) == 0)) {
     const auto now = MipClock::now();
     auto& p = g_stats.paths[promotion.replacement];
     ++p.submitted;
@@ -2047,8 +2057,8 @@ void line(f64 /*frames*/) {
       const auto& p = s.paths[i];
       if (p.submitted || p.finished)
         log_text(Level::Info, kModule,
-                 fmt("mip latency %s: submitted=%llu finished=%llu ge100ms=%llu submit_ms=%.2f fence_ms=%.2f "
-                     "total_ms=%.2f worst_ms=%.2f", i ? "replacement" : "inplace", ull(p.submitted),
+                 fmt("mip latency %s: stride=%u submitted=%llu finished=%llu ge100ms=%llu submit_ms=%.2f fence_ms=%.2f "
+                     "total_ms=%.2f worst_ms=%.2f", i ? "replacement" : "inplace", sample_fences() ? 16u : 1u, ull(p.submitted),
                      ull(p.finished), ull(p.slow), p.submit_ms, p.fence_ms, p.total_ms, p.worst_ms));
     }
     if (s.initial || s.finer || s.coarser || s.queued || s.pending_views || s.unmatched_views)

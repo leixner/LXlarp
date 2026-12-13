@@ -332,16 +332,23 @@ TEST(gpu_host_texsends_mirrors_parallel_and_complete_before_return) {
   const DWORD size = GetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", previous, sizeof previous);
   SetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", "1");
   with_stand_ins([](ho::Host& host) {
-    te::Drained drained;
-    for (u64 i = 0; i < 64; ++i) drained.mirrors.push_back(1 + i % 32);
-    ho::texture_drain(host, 3, std::move(drained));
+    // Cross both scheduling thresholds, including a partial final chunk.
+    u32 done = 0;
+    for (const u32 size : {15u, 17u, 64u}) {
+      te::Drained drained;
+      for (u32 i = 0; i < size; ++i) drained.mirrors.push_back(1 + (done + i) % 32);
+      ho::texture_drain(host, 3, std::move(drained));
+      done += size;
+      CK(g_mirror_active.load() == 0u);
+      CK(g_mirror_calls.load() == done);
+    }
   });
   g_mirror_parallel_test = false;
   SetEnvironmentVariableA("LARP_PARALLEL_MIRRORS", size && size < sizeof previous ? previous : nullptr);
-  CK(g_mirror_calls.load() == 64u);
+  CK(g_mirror_calls.load() == 96u);
   CK(g_mirror_active.load() == 0u);
   CK(g_mirror_max_active.load() > 1u);
-  for (const auto& count : g_mirror_handle_counts) CK(count.load() == 2u);
+  for (const auto& count : g_mirror_handle_counts) CK(count.load() == 3u);
 }
 
 TEST(gpu_host_texsends_objects_and_no_list) {

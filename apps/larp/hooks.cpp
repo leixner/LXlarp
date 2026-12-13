@@ -1025,9 +1025,9 @@ u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 dr
   if (n != 0) {
     while (i < n && !(thresholds[i] > x)) ++i;
   }
-  // Extend only the two closest transitions by ~10% in distance.
+  // Extend only the two closest transitions by ~5% in distance.
   // Never bring distant textures into range or override a coarser menu setting.
-  if (near_detail && !drop && (i == 1 || i == 2) && thresholds[i - 1] > x / 1.21F) --i;
+  if (near_detail && !drop && (i == 1 || i == 2) && thresholds[i - 1] > x / 1.1025F) --i;
   const u32 band = i >= 3 ? 0 : 3 - i;
   return drop >= band ? 0 : band - drop;
 }
