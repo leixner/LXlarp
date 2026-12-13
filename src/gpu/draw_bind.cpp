@@ -1,6 +1,7 @@
 // draw.rs's State::bind (gpu-draw-8b) with the layer's modules. See
 // draw_bind.h.
 #include "larp/gpu/draw_bind.h"
+#include "larp/gpu/record_samples.h"
 
 #include <format>
 #include <mutex>
@@ -183,6 +184,7 @@ struct BindReal {
 }  // namespace
 
 bool bind(State& state, const HostList* list, const pipeline::HostPipeline& p, bool compute) {
+  const record_samples::Scope timing(record_samples::Phase::Bind);
   BindReal a;
   return bind_by(a, state, list, p, compute);
 }

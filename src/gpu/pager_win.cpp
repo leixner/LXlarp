@@ -21,6 +21,7 @@
 #include "larp/gpu/cardmem.h"
 #include "larp/gpu/mips.h"
 #include "larp/gpu/resource.h"
+#include "larp/gpu/submit_profile.h"
 #include "larp/gpu/texevents.h"
 
 namespace larp::gpu::pager {
@@ -83,6 +84,9 @@ std::atomic<u64> g_committed{0};
 // Hand-outs refused since the start, for any reason: never reset, so a reader
 // takes differences (cardmem's streaming pressure).
 std::atomic<u64> g_refused_total{0};
+// Count actual sleeps separately from the refusal burst and the generation
+// recheck. Timed only with submission diagnostics enabled.
+std::atomic<u64> g_parks{0}, g_park_ns{0}, g_park_wakes{0};
 
 void add(usize i, u64 n) noexcept { g_frame[i].fetch_add(n, std::memory_order_relaxed); }
 
@@ -852,7 +856,16 @@ struct FreeSignal {
     total_waiters.fetch_add(1, std::memory_order_seq_cst);
     if (generations[i].load(std::memory_order_acquire) == epoch_seen) {
       if (on_enter_wait != nullptr) on_enter_wait(context);
-      cv.wait_for(g, backoff, [&] { return generations[i].load(std::memory_order_acquire) != epoch_seen; });
+      const bool timed = submit_profile::enabled();
+      const auto began = timed ? SteadyClock::now() : SteadyClock::time_point{};
+      const bool freed = cv.wait_for(g, backoff, [&] {
+        return generations[i].load(std::memory_order_acquire) != epoch_seen;
+      });
+      if (timed) {
+        g_park_ns.fetch_add(nanos_since(began), std::memory_order_relaxed);
+        if (freed) g_park_wakes.fetch_add(1, std::memory_order_relaxed);
+        g_parks.fetch_add(1, std::memory_order_relaxed);
+      }
     }
     total_waiters.fetch_sub(1, std::memory_order_relaxed);
     waiters[i].fetch_sub(1, std::memory_order_release);
@@ -1067,6 +1080,15 @@ void line(f64 frames) {
   for (usize i = 0; i < kCounts; ++i) c[i] = static_cast<f64>(n[i]) / frames;
   const auto mb = [](u64 b) { return static_cast<f64>(b) / static_cast<f64>(1 << 20); };
   const Refused refused{n[kRefusedBudget], n[kRefusedBudgetBytes], n[kRefusedRoom], n[kRefusedRoomBytes]};
+  if (submit_profile::enabled() && frames > 0) {
+    const auto parks = g_parks.exchange(0, std::memory_order_relaxed);
+    const auto wakes = g_park_wakes.exchange(0, std::memory_order_relaxed);
+    const auto ns = g_park_ns.exchange(0, std::memory_order_relaxed);
+    log_text(Level::Info, kModule,
+             std::format("pager over {:.0f} frames: budget_refusals={} room_refusals={} parks={} free_wakes={} "
+                         "park_thread_ms={:.3f}", frames, n[kRefusedBudget], n[kRefusedRoom], parks, wakes,
+                         static_cast<f64>(ns) / 1e6));
+  }
   std::optional<std::pair<Refused, std::optional<SteadyClock::duration>>> said;
   if (must_note(refused, g_refusals_held.load(std::memory_order_relaxed))) {
     const std::lock_guard guard(g_refusals_mu);

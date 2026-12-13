@@ -1,6 +1,7 @@
 // draw.rs's view tables of a stage put together for a bind (gpu-draw-6b)
 // with the layer's modules. See draw_tables.h.
 #include "larp/gpu/draw_tables.h"
+#include "larp/gpu/record_samples.h"
 
 #include <d3d12.h>
 
@@ -134,6 +135,7 @@ void sampler_tables(const State& st, const HostList* list, std::span<const shade
 
 std::optional<u64> table_lists(State& st, const HostList* list, const pipeline::Translated& t,
                                const pipeline::Plan& plan, bool compute, std::vector<std::pair<u8, u32>>& made) {
+  const record_samples::Scope timing(record_samples::Phase::Tables);
   TablesReal a{&st};
   return table_lists_by(a, st, list, !t.host.half_views.empty(), plan, compute, made);
 }

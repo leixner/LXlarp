@@ -113,7 +113,13 @@ u8 record_priority_mode(std::optional<std::string_view> value) noexcept {
   };
   if (v == "1" || is("on")) return 1;
   if (is("ab")) return 2;
+  if (is("above")) return 3;
   return 0;
+}
+
+bool opt_twin_index() {
+  static const bool on = read("LARP_OPT_TWIN_INDEX", "indexed twin descriptor lookup", false);
+  return on;
 }
 
 u8 opt_record_priority() {
@@ -123,7 +129,7 @@ u8 opt_record_priority() {
     const DWORD n = GetEnvironmentVariableA("LARP_OPT_RECORD_PRIORITY", value, sizeof value);
     const u8 m = n == 0 || n >= sizeof value ? u8{0} : record_priority_mode(std::string_view(value, n));
     log_text(Level::Info, "larp_gpu::perf_flags",
-             "perf: title recording threads at HIGHEST priority (LARP_OPT_RECORD_PRIORITY) mode=" + std::to_string(m));
+             "perf: title recording thread priority (LARP_OPT_RECORD_PRIORITY) mode=" + std::to_string(m));
     g_record_priority.store(m, std::memory_order_relaxed);
     return m;
   }();

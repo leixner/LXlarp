@@ -92,6 +92,18 @@ void bound(dr::State& st) {
 
 }  // namespace
 
+TEST(draw_tables_twin_lookup_preserves_first_match) {
+  dr::Built b;
+  b.entries = {3, 1 | (1u << dr::kTableClassShift)};
+  b.at = {0, 2, 0, 1};
+  b.unique_slots = true;
+  for (u32 slot = 0; slot < 6; ++slot) CK(dr::twin_kind(b, slot, true) == dr::twin_kind(b, slot, false));
+  b.entries.push_back(3 | (1u << dr::kTableClassShift));
+  b.at[3] = 3;
+  b.unique_slots = false;
+  CK(dr::twin_kind(b, 3, true) == dr::entry_kind(b.entries.front()));
+}
+
 TEST(draw_tables_stage_lists) {
   dr::State st;
   bound(st);
