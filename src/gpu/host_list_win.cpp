@@ -26,6 +26,13 @@ D3D12_RESOURCE_BARRIER transition(const Transition& t) noexcept {
 }
 
 void real_resource_barrier(ID3D12GraphicsCommandList* list, std::span<const Transition> barriers) {
+  if (barriers.size() <= 16) {
+    D3D12_RESOURCE_BARRIER made[16];
+    for (usize i = 0; i < barriers.size(); ++i) made[i] = transition(barriers[i]);
+    // An open list and live textures.
+    list->ResourceBarrier(static_cast<UINT>(barriers.size()), made);
+    return;
+  }
   std::vector<D3D12_RESOURCE_BARRIER> made;
   made.reserve(barriers.size());
   for (const Transition& t : barriers) made.push_back(transition(t));

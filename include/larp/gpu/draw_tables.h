@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -203,13 +204,28 @@ template <class A>
     const usize len = b.words.size();
     // The entries named by their bytes' place that the stage reads and whose
     // word its program takes as a slot alone: each with its class.
-    std::vector<std::pair<u32, ViewKind>> viewed;
+    std::array<std::pair<u32, ViewKind>, 16> viewed_stack{};
+    usize viewed_stack_n = 0;
+    std::vector<std::pair<u32, ViewKind>> viewed_heap;
     for (const TableSlot k : b.bytes) {
       const bool slot_bit = usize{k} / 64 < tp.slot_bits.size() && (tp.slot_bits[k / 64] & u64{1} << (k % 64)) != 0;
       if (!((tp.every_slot || slot_bit) && reads.has(k))) continue;
       if (k >= b.at.size() || b.at[k] == 0 || usize{b.at[k]} - 1 >= b.entries.size()) continue;
-      viewed.emplace_back(u32{k}, entry_kind(b.entries[usize{b.at[k]} - 1]));
+      const std::pair<u32, ViewKind> item{u32{k}, entry_kind(b.entries[usize{b.at[k]} - 1])};
+      if (viewed_heap.empty() && viewed_stack_n < viewed_stack.size()) {
+        viewed_stack[viewed_stack_n++] = item;
+      } else {
+        if (viewed_heap.empty()) {
+          viewed_heap.reserve(b.bytes.size());
+          viewed_heap.insert(viewed_heap.end(), viewed_stack.begin(),
+                             viewed_stack.begin() + static_cast<std::ptrdiff_t>(viewed_stack_n));
+        }
+        viewed_heap.push_back(item);
+      }
     }
+    const std::span<const std::pair<u32, ViewKind>> viewed =
+        viewed_heap.empty() ? std::span<const std::pair<u32, ViewKind>>(viewed_stack.data(), viewed_stack_n)
+                            : std::span<const std::pair<u32, ViewKind>>(viewed_heap);
     if (twins.empty() && viewed.empty() && reach <= len) {
       starts.push_back(Placed{slot, Source{false, at, 0}, len, b.chunk, b.offset});
       continue;
@@ -220,17 +236,23 @@ template <class A>
     words.resize(start + std::max<usize>(len, reach), a.title_null(*host));
     // Each twin made readable as the kind the layout names its entry as; a
     // place the layout does not name reads the null slot.
-    std::vector<std::optional<ViewKind>> kinds;
-    kinds.reserve(twins.size());
-    for (const auto& twin : twins) {
-      std::optional<ViewKind> kind;
+    std::array<std::optional<ViewKind>, 16> kinds_stack{};
+    std::vector<std::optional<ViewKind>> kinds_heap;
+    std::span<std::optional<ViewKind>> kinds;
+    if (twins.size() <= kinds_stack.size()) {
+      kinds = std::span<std::optional<ViewKind>>(kinds_stack.data(), twins.size());
+    } else {
+      kinds_heap.resize(twins.size());
+      kinds = kinds_heap;
+    }
+    for (usize i = 0; i < twins.size(); ++i) {
+      const auto& twin = twins[i];
       for (const u32 e : b.entries) {
         if ((e & kTableIndex) == twin.entry) {
-          kind = entry_kind(e);
+          kinds[i] = entry_kind(e);
           break;
         }
       }
-      kinds.push_back(kind);
     }
     if (!twins.empty()) a.halves_add(halved::kFresh, 1);
     for (usize i = 0; i < twins.size(); ++i) {

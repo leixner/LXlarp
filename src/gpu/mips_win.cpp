@@ -263,6 +263,8 @@ std::optional<u64> kept_cap() {
 
 // Every complete mip texture on the card by its name. Under the handles'
 // lock.
+std::atomic<bool> g_has_kept{false};
+
 struct Store {
   std::map<Name, Stored> by_name;
   // The kept side, least recently kept first: by when, the name.
@@ -291,10 +293,13 @@ struct Store {
     if (s.users == 0) {
       kept.erase(s.since);
       kept_bytes = kept_bytes > s.bytes ? kept_bytes - s.bytes : 0;
+      sync_kept();
     }
     s.users += 1;
     return s.hosted;
   }
+
+  void sync_kept() const noexcept { g_has_kept.store(!kept.empty(), std::memory_order_release); }
 
   // `hosted`, a complete texture of `name` that a handle shows from now on:
   // the store's, with that handle its user, unless a texture of the name has
@@ -304,6 +309,7 @@ struct Store {
       if (it->second.users > 0) return false;
       kept.erase(it->second.since);
       kept_bytes = kept_bytes > it->second.bytes ? kept_bytes - it->second.bytes : 0;
+      sync_kept();
     }
     by_name[name] = Stored{hosted, key, 1, 0, 0};
     return true;
@@ -327,6 +333,7 @@ struct Store {
     s.bytes = *bytes;
     kept[tick] = name;
     kept_bytes += *bytes;
+    sync_kept();
     trim();
   }
 
@@ -383,6 +390,7 @@ struct Store {
     if (kept.empty()) return std::nullopt;
     const Name name = kept.begin()->second;
     kept.erase(kept.begin());
+    sync_kept();
     const auto it = by_name.find(name);
     if (it == by_name.end()) return std::nullopt;
     const u64 bytes = it->second.bytes;
@@ -1113,6 +1121,7 @@ void reset() {
     Mips& m = mips_locked();
     m = Mips{};
     g_buffers.store(0, std::memory_order_relaxed);
+    g_has_kept.store(false, std::memory_order_release);
   }
   {
     const std::lock_guard lock(g_ops_mu);
@@ -1515,6 +1524,7 @@ u64 kept_bytes() {
 }
 
 void submission() {
+  if (!g_has_kept.load(std::memory_order_acquire)) return;
   const std::lock_guard lock(g_mu);
   mips_locked().store.trim();
 }

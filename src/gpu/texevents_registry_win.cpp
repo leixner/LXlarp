@@ -12,6 +12,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -103,6 +104,7 @@ struct Shown {
   u64 address = 0;
   resource::Words key{};
   std::array<u32, 10> view{};
+  std::shared_ptr<Hosted> hosted;
 };
 
 using Slots = std::vector<std::pair<u64, std::shared_ptr<Hosted>>>;
@@ -123,7 +125,7 @@ struct Registry {
   std::unordered_map<u64, std::pair<Shown, std::shared_ptr<Hosted>>> lingering;
   // By mip handle, in the order exchanged: the entries that wait behind the
   // handle's entry until a drain has sent their texture's copies.
-  std::map<u64, std::vector<Entry>> waiting;
+  std::unordered_map<u64, std::vector<Entry>> waiting;
 
   void forget_slot(u64 handle) {
     lingering.erase(handle);
@@ -148,7 +150,8 @@ struct Registry {
     shown.address = at;
     shown.key = resource::placed_desc_key(p->resource);
     std::copy_n(p->desc.begin(), 10, shown.view.begin());
-    by_handle.insert_or_assign(handle, shown);
+    shown.hosted = found.hosted;
+    by_handle.insert_or_assign(handle, std::move(shown));
     by_address[at].emplace_back(handle, found.hosted);
   }
 
@@ -187,7 +190,7 @@ struct Registry {
   }
 };
 
-std::mutex g_registry_mu;
+std::shared_mutex g_registry_mu;
 Registry g_registry;
 
 // What an upload's bytes are.
@@ -365,28 +368,33 @@ bool give_up_hold(u64 handle) {
   return true;
 }
 
-Found find(const Registry& r, const descriptor::View& view) {
+Found find_placed(const Registry& r, const descriptor::Placed* p, u64 at, const resource::Words& key,
+                  std::shared_ptr<Hosted>* entry_hosted = nullptr) {
   Found none;
-  const descriptor::Placed* const p = placed_view(view);
   if (p == nullptr) return none;
-  const u64 at = detail::address(p->desc);
   if (at == 0) {
     none.miss = Miss::NoMemory;
     return none;
   }
-  const resource::Words key = resource::placed_desc_key(p->resource);
   const auto e = r.entries.find(at);
   if (e == r.entries.end()) {
     none.miss = descriptor::mip_is_handle(at) ? Miss::Creation : Miss::NoEntry;
     return none;
   }
   if (e->second.key != key) return none;
+  if (entry_hosted != nullptr) *entry_hosted = e->second.hosted;
   Found found;
   std::copy_n(p->desc.begin(), 10, found.words.begin());
   const Shape& s = *e->second.shape;
   if (s.held > 0 && !detail::from_level(found.words, s.base, s.held, s.levels)) return none;
   found.hosted = e->second.hosted;
   return found;
+}
+
+Found find(const Registry& r, const descriptor::View& view) {
+  const descriptor::Placed* const p = placed_view(view);
+  if (p == nullptr) return Found{};
+  return find_placed(r, p, detail::address(p->desc), resource::placed_desc_key(p->resource));
 }
 
 // Whether a list sent before `fresh`'s copy can read a slot made of it now:
@@ -817,14 +825,14 @@ std::optional<bool> peek_ready(const descriptor::View& view) {
   const descriptor::Placed* const p = placed_view(view);
   if (p == nullptr) return std::nullopt;
   const resource::Words key = resource::placed_desc_key(p->resource);
-  const std::lock_guard lock(g_registry_mu);
+  const std::shared_lock lock(g_registry_mu);
   const auto e = g_registry.entries.find(detail::address(p->desc));
   if (e == g_registry.entries.end() || e->second.key != key) return std::nullopt;
   return e->second.hosted->ready();
 }
 
 Found lookup(const descriptor::View& view) {
-  const std::lock_guard lock(g_registry_mu);
+  const std::shared_lock lock(g_registry_mu);
   return find(g_registry, view);
 }
 
@@ -859,58 +867,76 @@ Hold hold(u64 handle, u64 key, const descriptor::View& view, bool) {
   bool released = false, keep = false;
   usize showed = kShowedNothing;
   std::optional<bool> early;
-  {
-    const std::lock_guard lock(g_registry_mu);
-    Registry& r = g_registry;
-    // What the slot is made of if it is made: read under the lock the
-    // decision is taken under.
-    texture = find(r, view);
+  auto decide = [&](const Registry& r) -> bool {
+    texture = Found{};
+    fresh.reset();
+    released = false;
+    keep = false;
+    showed = kShowedNothing;
+    early.reset();
+    // What the slot is made of if it is made: single entry lookup under the lock.
+    texture = find_placed(r, p, address, new_key, &fresh);
     // What the slot shows: a texture of the registry, or one whose memory
     // the title released since, which the slot shows until it is made again
     // or its lists have finished.
-    std::optional<std::pair<Shown, std::shared_ptr<Hosted>>> showing;
+    const Shown* shown_ptr = nullptr;
+    const std::shared_ptr<Hosted>* shown_hosted = nullptr;
     if (const auto s = r.by_handle.find(handle); s != r.by_handle.end()) {
-      if (const auto slots = r.by_address.find(s->second.address); slots != r.by_address.end())
-        for (const auto& [h, old] : slots->second)
-          if (h == handle) {
-            showing.emplace(s->second, old);
-            break;
-          }
+      shown_ptr = &s->second;
+      shown_hosted = &s->second.hosted;
     } else {
       released = true;
-      if (const auto l = r.lingering.find(handle); l != r.lingering.end()) showing = l->second;
-    }
-    if (const auto e = r.entries.find(address); e != r.entries.end() && e->second.key == new_key)
-      fresh = e->second.hosted;
-    if (!fresh) {
-      released = released && showing.has_value();
-      // (Kept on the released texture; else made null.)
-      if (!released) r.show(handle, view, texture);
-    } else {
-      const auto written = r.written.find(handle);
-      const bool own = written != r.written.end() && written->second == key;
-      if (!showing) {
-        showed = kShowedNothing;
-      } else {
-        const Shown& s = showing->first;
-        // The record names the mip handle the slot shows: the same texture
-        // by its name, the slot's own record or not.
-        const bool same_mip_handle = s.address == address && descriptor::mip_is_handle(address);
-        if (showing->second == fresh)
-          showed = kShowedSame;
-        else if (!own && !same_mip_handle)
-          showed = kShowedCopied;
-        else if (detail::same_texture(s.key, s.view, new_key, p->desc) ||
-                 detail::same_but_place(s.key, s.view, new_key, p->desc))
-          showed = s.address == address ? kShowedInPlace : kShowedMoved;
-        else
-          showed = kShowedOther;
+      if (const auto l = r.lingering.find(handle); l != r.lingering.end()) {
+        shown_ptr = &l->second.first;
+        shown_hosted = &l->second.second;
       }
-      // HeldSlot on what it shows (below), or made of `texture` and noted so.
-      if (showed != kShowedSame) early = exposure(*fresh);
-      keep = early.has_value() && (showed == kShowedInPlace || showed == kShowedMoved || showed == kShowedNothing);
-      if (!keep) r.show(handle, view, texture);
     }
+    if (!fresh) {
+      released = released && shown_ptr != nullptr;
+      // (Kept on the released texture; else made null.)
+      if (released) return false;
+      return shown_ptr != nullptr || texture.ok();
+    }
+    const auto written = r.written.find(handle);
+    const bool own = written != r.written.end() && written->second == key;
+    if (shown_ptr == nullptr) {
+      showed = kShowedNothing;
+    } else {
+      const Shown& s = *shown_ptr;
+      // The record names the mip handle the slot shows: the same texture
+      // by its name, the slot's own record or not.
+      const bool same_mip_handle = s.address == address && descriptor::mip_is_handle(address);
+      if (*shown_hosted == fresh)
+        showed = kShowedSame;
+      else if (!own && !same_mip_handle)
+        showed = kShowedCopied;
+      else if (detail::same_texture(s.key, s.view, new_key, p->desc) ||
+               detail::same_but_place(s.key, s.view, new_key, p->desc))
+        showed = s.address == address ? kShowedInPlace : kShowedMoved;
+      else
+        showed = kShowedOther;
+    }
+    // HeldSlot on what it shows (below), or made of `texture` and noted so.
+    if (showed != kShowedSame) early = exposure(*fresh);
+    keep = early.has_value() && (showed == kShowedInPlace || showed == kShowedMoved || showed == kShowedNothing);
+    if (keep) return false;
+    // Skip exclusive lock + erase/reinsert when by_handle already holds the exact same entry.
+    if (showed == kShowedSame && !released && shown_ptr != nullptr && texture.ok() &&
+        shown_ptr->address == address && shown_ptr->key == new_key &&
+        std::equal(shown_ptr->view.begin(), shown_ptr->view.end(), p->desc.begin()) &&
+        *shown_hosted == texture.hosted) {
+      return false;
+    }
+    return true;
+  };
+  bool need_show = false;
+  {
+    const std::shared_lock lock(g_registry_mu);
+    need_show = decide(g_registry);
+  }
+  if (need_show) {
+    const std::unique_lock lock(g_registry_mu);
+    if (decide(g_registry)) g_registry.show(handle, view, texture);
   }
   std::unique_lock held(g_held_mu, std::defer_lock);
   if (g_holding.load(kRelaxed) > 0) held.lock();
@@ -1029,13 +1055,7 @@ void slot_freed(u64 handle) {
     r.written.erase(handle);
     std::shared_ptr<Hosted> lingering, shows;
     if (const auto l = r.lingering.find(handle); l != r.lingering.end()) lingering = l->second.second;
-    if (const auto s = r.by_handle.find(handle); s != r.by_handle.end())
-      if (const auto slots = r.by_address.find(s->second.address); slots != r.by_address.end())
-        for (const auto& [h, hosted] : slots->second)
-          if (h == handle) {
-            shows = hosted;
-            break;
-          }
+    if (const auto s = r.by_handle.find(handle); s != r.by_handle.end()) shows = s->second.hosted;
     r.forget_slot(handle);
     if (shows) {
       const std::lock_guard queue(g_queue_mu);
@@ -1145,9 +1165,11 @@ void handle_sent(u64 handle, const std::shared_ptr<Hosted>& hosted) {
 
 std::vector<u64> slots_showing(u64 address) {
   std::vector<u64> out;
-  const std::lock_guard lock(g_registry_mu);
-  if (const auto slots = g_registry.by_address.find(address); slots != g_registry.by_address.end())
+  const std::shared_lock lock(g_registry_mu);
+  if (const auto slots = g_registry.by_address.find(address); slots != g_registry.by_address.end()) {
+    out.reserve(slots->second.size());
     for (const auto& s : slots->second) out.push_back(s.first);
+  }
   return out;
 }
 

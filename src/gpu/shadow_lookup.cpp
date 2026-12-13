@@ -266,6 +266,10 @@ bool read_title(u64 start, std::span<u8> into) { return g_hooks.read_title && g_
 // `owned_upload` with the sends' lock held and the piece cut in that section.
 void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, const ShadowRef& s, Upload why) {
   const u64 len = s->len;
+  const bool direct = s->direct_upload && !s->readback_object;
+  // Non-direct uploads own an exclusive staging slice backed by refcounted
+  // piece.arena: release g_sends_lock across the title-memory memcpy.
+  if (!direct) held.unlock();
   std::span<u8> into(piece.data, static_cast<usize>(len));
   if (s->uploaded) {
     if (!read_title(s->start, into)) std::fill(into.begin(), into.end(), u8{0});
@@ -285,7 +289,7 @@ void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, 
       g_owned_uploads[i + 1].fetch_add(len, kRelaxed);
     }
   }
-  if (s->direct_upload && !s->readback_object) {
+  if (direct) {
     // Publish write-combined stores before another upload acquires g_sends_lock.
 #if defined(_WIN32)
     _mm_sfence();
@@ -294,6 +298,7 @@ void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, 
 #endif
     return;
   }
+  held.lock();
   g_sends.sends.push_back(OwnedSend{s, std::move(piece.buffer), piece.offset, len, piece.arena});
   g_owned_waiting.store(true, std::memory_order_release);
   held.unlock();
