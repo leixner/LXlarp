@@ -175,6 +175,8 @@ inline constexpr u8 kBudgetTitles = 0, kBudgetAsked = 1, kBudgetAuto = 2;
 inline constexpr u64 kSmallReserveMaxAlloc = u64{256} << 10;
 // The headroom above a lowered budget kept for those, never past the title's own budget.
 inline constexpr u64 kSmallReserveBytes = u64{128} << 20;
+// Only the auto-budget experiment uses the larger per-map allowance.
+inline constexpr u64 kBurstMaxMap = u64{2} << 20;
 inline constexpr u64 kBurstBytes = u64{64} << 20;
 inline constexpr u64 kBurstGuard = u64{256} << 20;
 
@@ -327,7 +329,18 @@ inline constexpr usize kBlocksCpu = 0, kBlocksGpu = 1, kSlotsCpu = 2, kSlotsGpu 
                        kRefusedBudgetBytes = 27, kRefusedRoomBytes = 28, kCounts = 29;
 
 // The frame's counts, taken (they start again from zero).
-[[nodiscard]] std::array<u64, kCounts> take_counts() noexcept;
+struct MapSizes {
+  static constexpr usize bins = 5;
+  std::array<u64, bins> refused{}, burst{};
+  u64 burst_total = 0;
+};
+[[nodiscard]] constexpr usize map_bin(u64 bytes) noexcept {
+  if (bytes <= kSmallReserveMaxAlloc) return 0;
+  if (bytes <= (u64{512} << 10)) return 1;
+  if (bytes <= (u64{1} << 20)) return 2;
+  return bytes <= kBurstMaxMap ? 3 : 4;
+}
+[[nodiscard]] std::array<u64, kCounts> take_counts(MapSizes* sizes = nullptr) noexcept;
 // What is handed out by the allocator's own count, and the blocks resting.
 [[nodiscard]] std::pair<u64, usize> counted_resting();
 // The invariants broken since the start, and the arena's bytes committed.

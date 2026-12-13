@@ -519,6 +519,67 @@ TEST(gpu_pager_stream_experiments_leave_native_and_manual_budgets_alone) {
   }
 }
 
+TEST(gpu_pager_burst_sizes_are_disjoint_at_each_boundary) {
+  constexpr u64 kib = 1024;
+  for (usize i = 0; i < 4; ++i) {
+    const u64 upper = (256 * kib) << i;
+    CHECK(pd::map_bin(upper) == i);
+    CHECK(pd::map_bin(upper + 1) == i + 1);
+  }
+  CHECK(pd::map_bin(0) == 0);
+  CHECK(pd::map_bin(~u64{0}) == 4);
+}
+
+TEST(gpu_pager_automatic_burst_admits_two_mib_and_caps_total_charge) {
+  const auto saved = gpu::cardmem::cardmem_hooks();
+  gpu::cardmem::CardmemHooks card;
+  card.host_initialized = [] { return true; };
+  card.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {u64{6} << 30, u64{4} << 30, 0, 0};
+    return true;
+  };
+  gpu::cardmem::set_cardmem_hooks(card);
+  gpu::cardmem::detail::reset();
+  Arena a(128, 0);
+  REQUIRE(a.base != 0);
+  pd::reset();
+  pg::PagerHooks hooks;
+  hooks.host_adapter_memory = [] { return u64{8} << 30; };
+  pg::set_pager_hooks(hooks);
+  pd::set_stream_options_for_tests(false, true);
+  const u64 base = 2400 * kMib;
+  g_title.budget = 3000 * kMib;
+  pg::install(where(), in_flight, std::nullopt);
+  pg::open(a.base, a.len);
+  pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+  CHECK(g_title.budget == base);
+  g_title.used = base;
+  Map over(1, 0, {2 * kMib + 1}), exact(1, 0, {2 * kMib}), page(1, 0, {kPage});
+  CHECK(!pg::alloc_map(over.bytes));
+  pg::stream_headroom(0);
+  CHECK(!pg::alloc_map(exact.bytes));
+  pg::stream_headroom(pd::kBurstBytes + pd::kBurstGuard);
+  // One CPU and one GPU small page make the actual charge 33 pages.
+  Map mixed(2, 1, {31 * kPage, 4096, 4096});
+  CHECK(!pg::alloc_map(mixed.bytes));
+  CHECK(g_title.used == base && pd::counted_resting().first == 0);
+  // Simulate 62 MiB already in the reserve. The next 2 MiB fit exactly.
+  g_title.used += 62 * kMib;
+  const bool admitted = pg::alloc_map(exact.bytes);
+  CHECK(admitted && g_title.used == base + 64 * kMib);
+  CHECK(!pg::alloc_map(page.bytes));
+  if (admitted) pg::free_map(exact.bytes);
+  CHECK(g_title.used == base + 62 * kMib && pd::breaches() == 0);
+  pd::MapSizes sizes;
+  const auto totals = pd::take_counts(&sizes);
+  CHECK(totals[pd::kRefusedBudget] == 4 && totals[pd::kRefusedRoom] == 0);
+  CHECK(sizes.refused[0] == 1 && sizes.refused[3] == 2 && sizes.refused[4] == 1);
+  CHECK(sizes.burst_total == 1 && sizes.burst[3] == 1);
+  CHECK(pd::take_counts(&sizes)[pd::kRefusedBudget] == 0 && sizes.burst_total == 0);
+  gpu::cardmem::set_cardmem_hooks(saved);
+  gpu::cardmem::detail::reset();
+}
+
 TEST(gpu_pager_automatic_burst_tracks_card_room_and_bounds_mixed_maps) {
   CHECK(pd::burst_ceiling(2400 * kMib, 3000 * kMib) == 2464 * kMib);
   CHECK(pd::burst_ceiling(2400 * kMib, 2410 * kMib) == 2410 * kMib);
