@@ -512,17 +512,19 @@ TEST(gpu_pager_automatic_burst_tracks_card_room_and_bounds_mixed_maps) {
   g_title.used = base;
   Map large(1, 0, {5 * kPage}), exact(1, 0, {4 * kPage}), one(1, 0, {kPage});
   CHECK(!pg::alloc_map(large.bytes));
-  CHECK(pg::alloc_map(exact.bytes));
+  const bool admitted = pg::alloc_map(exact.bytes);
+  CHECK(admitted);
   CHECK(g_title.used == base + 4 * kPage);
   CHECK(!pg::alloc_map(one.bytes));
   pg::stream_headroom(0);
-  pg::free_map(exact.bytes);
+  if (admitted) pg::free_map(exact.bytes);
   CHECK(!pg::alloc_map(one.bytes));
   pg::stream_headroom(pd::kBurstBytes + pd::kBurstGuard - 1);
   CHECK(!pg::alloc_map(one.bytes));
   pg::stream_headroom(pd::kBurstBytes + pd::kBurstGuard);
-  CHECK(pg::alloc_map(one.bytes));
-  pg::free_map(one.bytes);
+  const bool resumed = pg::alloc_map(one.bytes);
+  CHECK(resumed);
+  if (resumed) pg::free_map(one.bytes);
   // Two page classes plus three blocks exceed the four-page cap even
   // though the initial estimate packs both small chunks into one page.
   Map mixed(2, 1, {3 * kPage, 4096, 4096});

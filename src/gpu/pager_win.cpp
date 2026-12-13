@@ -787,7 +787,6 @@ void reset() {
   g_native_budget.store(0, std::memory_order_relaxed);
   g_burst_ceiling = 0;
   g_reuse_slots = false;
-  g_burst_room.store(false, std::memory_order_relaxed);
   g_reuse_hits.store(0, std::memory_order_relaxed);
   g_burst_hits.store(0, std::memory_order_relaxed);
   for (auto& c : g_frame) c.store(0, std::memory_order_relaxed);
@@ -994,8 +993,7 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
   const u64 used = t.used(), budget = t.budget();
   const u64 ceiling = g_burst_ceiling.load(std::memory_order_relaxed);
   const bool burst = ceiling && g_burst_room.load(std::memory_order_relaxed);
-  const u64 native = burst ? burst_ceiling(budget, ceiling)
-                           : g_native_budget.load(std::memory_order_relaxed);
+  const u64 native = burst ? burst_ceiling(budget, ceiling) : g_native_budget.load(std::memory_order_relaxed);
   const u64 limit = budget_limit_for(total, budget, native);
   if (!allows_handout(used, total, total, limit, 0)) {
     // A single small chunk can fit in a page already charged to this

@@ -270,6 +270,8 @@ void reset() {
   {
     const std::lock_guard lock(g_look_lock);
     g_look = Look{};
+    // The sample survives pager resets for as long as look() may reuse it.
+    pager::stream_headroom(0);
   }
   g_placed_since.store(0, std::memory_order_relaxed);
   g_by_budget.store(0, std::memory_order_release);
