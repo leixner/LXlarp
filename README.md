@@ -12,13 +12,14 @@ LarpCity is a GPL compatibility layer that runs an Xbox Series title natively on
 
 | Release | What it is | Needs |
 |---|---|---|
+| [0.4.0](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.4.0) (pre-release) | Standalone Windows x64 NVIDIA build with Neo Test 9 integration, lockless command-list recording, parallel texture mirroring, full `larp_gpu` LTCG/AVX2, and native mimalloc | Your own game files. Optional Agility and DLSS via `configure.cmd` |
 | [0.3.0 Beta 1](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.3.0) | Standalone Windows x64 NVIDIA build with asynchronous graphics submission and faster texture and buffer handling | Your own game files. Optional Agility and DLSS via `configure.cmd` |
 | [0.2.0](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.2.0) (pre-release) | Standalone package for Windows x64 with an NVIDIA GPU: its own launcher, renderer, shaders and runtime libraries | Your game files. Optionally, Direct3D Agility and DLSS (downloaded by `configure.cmd`) |
 | [0.1.0](https://github.com/leixner/LXlarp/releases/tag/lxlarp-0.1.0) (pre-release) | `larp.exe` overlay for an existing LarpCity Neo install | A clean [Neo Test 8 FULL](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t8) Windows NVIDIA runtime |
 
 All builds are **experimental**. Back up your saves before trying a new version, and keep each version in its own folder. AMD GPUs and Linux are not packaged; the AMD build can be built from source (see [Building](#building)).
 
-## Getting started (0.3.0 Beta 1)
+## Getting started (0.4.0)
 
 1. Download the `lxlarp-<version>-windows-nvidia.zip` of a release from [Releases](https://github.com/leixner/LXlarp/releases), and check it against the `.sha256` file beside it.
 2. Extract the whole ZIP into a new, writable folder (not inside an older LarpCity or LXlarp++ install).
@@ -33,7 +34,7 @@ Everything LXlarp++ writes stays in its own folder: `game-dir.txt`, `options.ini
 
 ## How LXlarp++ differs from LarpCity Neo
 
-LXlarp++ starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its full history. Each later Neo snapshot (Test 7 and Test 8 so far) is merged in from upstream. On top of that it carries community pull requests, each reviewed and built by CI before it is merged. LarpCity Neo publishes snapshots but has not merged a community pull request; this fork exists to do that in the open. See [CONTRIBUTING.md](CONTRIBUTING.md).
+LXlarp++ starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its full history. Each later Neo snapshot (Test 7, Test 8 and Test 9 so far) is merged in from upstream. On top of that it carries community pull requests, each reviewed and built by CI before it is merged. LarpCity Neo publishes snapshots but has not merged a community pull request; this fork exists to do that in the open. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | | LXlarp++ | LarpCity Neo |
 |---|---|---|
@@ -41,7 +42,7 @@ LXlarp++ starts from LarpCity Neo Test 6 (`neo-t6`, commit `40744ef`) with its f
 | Community pull requests | Reviewed and merged here | Not merged |
 | GPUs packaged | Windows NVIDIA | Windows NVIDIA and AMD |
 | Launcher | `LXlarp\LXlarp.exe` | `LarpNeo\LarpNeo.exe` |
-| Window title | `LXlarp++ · v0.3.0` | starts with `LarpCity Neo` |
+| Window title | `LXlarp++ · v0.4.0` | starts with `LarpCity Neo` |
 | Build name in `play.log` and `--version` | `lxlarp-<version> (<commit>)` | `neo-t<N> (<commit>)` |
 | Renderer in the package | the C++ renderer, no Rust linked | per build; Rust on AMD |
 | Opus audio | native libopus in every build | Rust `opus-pure` in the Rust-linked build |
