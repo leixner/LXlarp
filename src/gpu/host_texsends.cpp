@@ -80,6 +80,7 @@ bool parallel_mirrors_enabled() noexcept {
 struct MirrorBatch {
   const std::vector<u64>& handles;
   void (*fn)(u64) = nullptr;
+  bool balance = false;
   std::atomic<usize> next{0};
 };
 
@@ -88,9 +89,12 @@ void make_mirror_chunks(MirrorBatch& batch) noexcept {
   const usize count = batch.handles.size();
   const auto fn = batch.fn;
   for (;;) {
-    const usize first = batch.next.fetch_add(kChunk, std::memory_order_relaxed);
+    // Keep bulk claims cheap. Split the final few chunks so one worker
+    // need not finish four expensive descriptor writes while others idle.
+    const usize chunk = batch.balance && batch.next.load(std::memory_order_relaxed) + 32 >= count ? 1 : kChunk;
+    const usize first = batch.next.fetch_add(chunk, std::memory_order_relaxed);
     if (first >= count) return;
-    const usize last = std::min(first + kChunk, count);
+    const usize last = std::min(first + chunk, count);
     for (usize i = first; i < last; ++i) fn(batch.handles[i]);
   }
 }
@@ -111,6 +115,13 @@ void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool
     if (!measure) return;
     const auto end = Clock::now();
     using Ns = std::chrono::nanoseconds;
+    if (end - start >= std::chrono::milliseconds(8)) {
+      log_text(Level::Info, "larp_gpu::host",
+               std::format("slow mirror {}: handles={} callbacks={} elapsed_ms={:.3f} join_ms={:.3f}",
+                           drain ? "updates" : "slots", handles.size(), workers,
+                           std::chrono::duration<double, std::milli>(end - start).count(),
+                           workers ? std::chrono::duration<double, std::milli>(end - join).count() : 0.0));
+    }
     submit_profile::mirror_batch(drain, handles.size(), workers,
         static_cast<u64>(std::chrono::duration_cast<Ns>(end - start).count()),
         workers ? static_cast<u64>(std::chrono::duration_cast<Ns>(end - join).count()) : 0);
@@ -124,7 +135,11 @@ void run_parallel_handles(const std::vector<u64>& handles, void (*fn)(u64), bool
     char value[2]{};
     return GetEnvironmentVariableA("LARP_MIRROR_COMPACT", value, sizeof value) == 1 && value[0] == '1';
   }();
-  MirrorBatch batch{handles, fn};
+  static const bool balance = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_MIRROR_BALANCE", value, sizeof value) == 1 && value[0] == '1';
+  }();
+  MirrorBatch batch{handles, fn, balance};
   std::array<PTP_WORK, 4> work{};
   const usize target = handles.size() >= 32 ? work.size() : usize{2};
   usize submitted = 0;

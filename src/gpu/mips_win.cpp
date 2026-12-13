@@ -1,4 +1,6 @@
 #include "larp/gpu/mips.h"
+#include "larp/core/mip_io.h"
+#include <iterator>
 
 #include <windows.h>
 #include <chrono>
@@ -229,6 +231,8 @@ struct Stored {
   // at `since`, of `bytes`.
   u32 users = 0;
   bool second_chance = false;
+  u8 hits = 0;
+  bool protected_once = false;
   u64 since = 0;
   u64 bytes = 0;
 };
@@ -268,6 +272,13 @@ std::optional<u64> kept_cap() {
 // lock.
 std::atomic<bool> g_has_kept{false};
 
+bool keep_hot() {
+  static const bool on = [] {
+    const char* v = std::getenv("LARP_MIP_HOT");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return on;
+}
 bool keep_fine() {
   static const bool on = [] {
     const char* v = std::getenv("LARP_MIP_REUSE_FINE");
@@ -276,7 +287,7 @@ bool keep_fine() {
   return on;
 }
 struct Store {
-  u64 rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
+  u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   std::map<Name, Stored> by_name;
   // The kept side, least recently kept first: by when, the name.
   std::map<u64, Name> kept;
@@ -303,6 +314,9 @@ struct Store {
     if (s.hosted->unmade()) return nullptr;
     if (s.users == 0) {
       ++reuses;
+      if (s.hits < 2) ++s.hits;
+      hot_hits += s.protected_once;
+      s.protected_once = false;
       s.second_chance = keep_fine() && name.first <= 1;
       kept.erase(s.since);
       kept_bytes = kept_bytes > s.bytes ? kept_bytes - s.bytes : 0;
@@ -324,7 +338,7 @@ struct Store {
       kept_bytes = kept_bytes > it->second.bytes ? kept_bytes - it->second.bytes : 0;
       sync_kept();
     }
-    by_name[name] = Stored{hosted, key, 1, false, 0, 0};
+    by_name[name] = Stored{hosted, key, 1, false, 0, false, 0, 0};
     return true;
   }
 
@@ -396,9 +410,16 @@ struct Store {
     // A reused fine mip can skip one ordinary eviction. Never defer a
     // pressure eviction, a zero budget, or the only possible victim.
     while (limit == 0 || kept_bytes > limit) {
-      if (limit && kept.size() > 1 && keep_fine()) {
+      if (limit && kept.size() > 1 && (keep_fine() || keep_hot())) {
         auto it = by_name.find(kept.begin()->second);
-        if (it != by_name.end() && it->second.second_chance) {
+        bool protect = false;
+        if (keep_hot() && it != by_name.end() && !it->second.protected_once && it->second.hits >= 2) {
+          const auto next = by_name.find(std::next(kept.begin())->second);
+          protect = next != by_name.end() && protect_mip(it->first.first, it->second.hits, it->second.bytes,
+                                                        next->second.hits, next->second.bytes);
+        }
+        if (it != by_name.end() && (protect || it->second.second_chance)) {
+          it->second.protected_once = protect;
           it->second.second_chance = false;
           auto node = kept.extract(kept.begin());
           node.key() = it->second.since = ++tick;
@@ -470,7 +491,7 @@ struct Latency {
 struct MipStats {
   Latency paths[2]{};
   u64 replacements = 0, replacement_hits = 0, lost = 0;
-  u64 rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
+  u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
   u64 queued = 0, incomplete = 0, slow = 0, pending_views = 0, unmatched_views = 0;
   double total_ms = 0, max_ms = 0;
@@ -1573,7 +1594,10 @@ void landed(Destination into, bool ok) {
   }
   // (Every byte of it has landed.)
   const std::span<const u8> bytes(w.buffer.memory->at, w.buffer.memory->len);
-  Detiled d = detile(*w.shape, w.hosted, w.fresh, w.buffer.offset, bytes, w.cpu, image ? &*image : nullptr);
+  Detiled d = [&] {
+    const mip_io::Timer timer(&mip_io::Sample::detile);
+    return detile(*w.shape, w.hosted, w.fresh, w.buffer.offset, bytes, w.cpu, image ? &*image : nullptr);
+  }();
   if (d.misplaced) {
     const tex::Layout& l = w.shape->layout;
     premise(kPlace, [&] {
@@ -2045,14 +2069,15 @@ void line(f64 /*frames*/) {
         s.evictions = std::exchange(store.evictions, 0);
         s.fine_evictions = std::exchange(store.fine_evictions, 0);
         s.reuses = std::exchange(store.reuses, 0);
+        s.hot_hits = std::exchange(store.hot_hits, 0);
         g_stats = {};
       }
     }
     if (s.replacements || s.evictions || s.reuses || s.lost)
       log_text(Level::Info, kModule,
                fmt("mip residency: replacements=%llu hits=%llu evicted=%llu fine_evicted=%llu reused=%llu "
-                   "second_chance=%llu trace_lost=%llu", ull(s.replacements), ull(s.replacement_hits),
-                   ull(s.evictions), ull(s.fine_evictions), ull(s.reuses), ull(s.rescued), ull(s.lost)));
+                   "second_chance=%llu trace_lost=%llu protected_hits=%llu", ull(s.replacements), ull(s.replacement_hits),
+                   ull(s.evictions), ull(s.fine_evictions), ull(s.reuses), ull(s.rescued), ull(s.lost), ull(s.hot_hits)));
     for (usize i = 0; i < 2; ++i) {
       const auto& p = s.paths[i];
       if (p.submitted || p.finished)

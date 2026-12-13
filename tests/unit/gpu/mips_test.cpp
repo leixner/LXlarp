@@ -183,6 +183,15 @@ void frames(u32 n) {
 
 }  // namespace
 
+TEST(gpu_mips_hot_reuse_prefers_only_repeated_fine_hits_over_cold_entries) {
+  CK(md::protect_mip(1, 2, 1024, 0, 512));
+  CK(!md::protect_mip(0, 1, 1024, 0, 512));
+  CK(!md::protect_mip(2, 2, 1024, 0, 512));
+  CK(!md::protect_mip(0, 2, 1024, 1, 512));
+  CK(!md::protect_mip(0, 2, 1024, 0, 128));
+  CK(!md::protect_mip(0, 2, 4 << 20, 0, 4 << 20));
+}
+
 TEST(gpu_mips_the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits) {
   constexpr u64 kMib = u64{1} << 20;
   CK(md::kept_limit(0, std::nullopt) == 128 * kMib);

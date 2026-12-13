@@ -288,6 +288,11 @@ inline constexpr usize kUnknown = 0, kStale = 1, kOtherDesc = 2, kOutside = 3, k
 // those it meets or touches: the bytes it adds to those covered, and whether
 // it meets bytes already landed.
 [[nodiscard]] std::pair<usize, bool> cover(std::map<usize, usize>& landed, usize from, usize to);
+// Prefer a repeatedly reused fine mip over a similarly sized cold neighbour.
+constexpr bool protect_mip(u32 first, u32 hits, u64 bytes, u32 next_hits, u64 next_bytes) noexcept {
+  return first <= 1 && hits >= 2 && bytes > 0 && bytes <= (u64{2} << 20) &&
+         !next_hits && next_bytes >= bytes / 2;
+}
 // An explicit launch limit takes precedence over the target-based ceiling.
 [[nodiscard]] u64 kept_limit(std::optional<u64> target, std::optional<u64> cap) noexcept;
 // LARP_KEPT_MIPS_MB's value, in bytes.

@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "larp/core/log.h"
+#include "larp/core/mip_io.h"
+#include <format>
 #include "larp/core/perf_log.h"
 #include "larp/core/prof.h"
 #include "larp/formats/bcpack.h"
@@ -241,12 +243,14 @@ struct Read {
   std::optional<MipDestination> into;
   // perf::stamp() at the title's submit (0 without LARP_PERF_LOG).
   u64 submitted = 0;
+  mip_io::Clock::time_point queued{};
   Read(const Request& r, std::optional<MipDestination> d) : request(r), into(d) {}
-  Read(Read&& o) noexcept : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted) {}
+  Read(Read&& o) noexcept : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted), queued(o.queued) {}
   Read& operator=(Read&& o) noexcept {
     request = o.request;
     std::swap(into, o.into);
     submitted = o.submitted;
+    queued = o.queued;
     return *this;
   }
   ~Read() {
@@ -354,9 +358,11 @@ struct Job {
   // perf::stamp() at the title's submit and at this start (0 without LARP_PERF_LOG).
   u64 submitted = 0;
   u64 started = 0;
+  mip_io::Clock::time_point queued{};
 };
 
 struct Lanes {
+  u64 mip_reads = 0;
   std::unordered_map<u64, Lane> lanes;
   // The address destinations of every read held, unsubmitted to running.
   Destinations destinations;
@@ -453,7 +459,7 @@ struct Lanes {
     clock[klass] += size * kCost[klass];
     lane_now[klass] = lane.clock;
     lane.clock += size;
-    Job job{id, seq, read.request, std::exchange(read.into, std::nullopt), staging_need, read.submitted, perf::stamp()};
+    Job job{id, seq, read.request, std::exchange(read.into, std::nullopt), staging_need, read.submitted, perf::stamp(), read.queued};
     return job;
   }
 
@@ -491,6 +497,12 @@ struct Lanes {
       const u64 seq = next_seq++;
       if (auto* r = std::get_if<Read>(&c)) {
         r->submitted = submitted;
+        static const bool trace = [] {
+          const char* v = std::getenv("LARP_MIP_IO");
+          return v && std::string_view(v) == "1";
+        }();
+        if (trace && r->into && r->into->kind == MipDestination::Kind::Buffer && (mip_reads++ % 16) == 0)
+          r->queued = mip_io::Clock::now();
         lane.reads.emplace_back(seq, std::move(*r));
       } else
         lane.statuses.emplace_back(seq, std::move(std::get<Status>(c)));
@@ -653,6 +665,7 @@ Res<> read_from(const Request& r, std::span<u8> out) {
 
 Res<> read_into(const Request& r, std::span<u8> out) {
   LARP_ZONE("dstorage: read");
+  const mip_io::Timer timer(&mip_io::Sample::read);
   return read_from(r, out);
 }
 
@@ -674,6 +687,7 @@ Res<std::vector<u8>> read_source(const Request& r, std::span<const u8>& view) {
 // that ends short of `out` passes: the title's chunks fill it exactly, and
 // nothing says that is required.
 Res<usize> inflate(std::span<const u8> source, std::span<u8> out) {
+  const mip_io::Timer timer(&mip_io::Sample::decode);
   LARP_ZONE("dstorage: inflate");
   if (const auto n = deflate::zlib_inflate(source, out)) return *n;
   LARP_LOG(Debug, "dstorage", "dstorage: zlib stream");
@@ -719,6 +733,7 @@ Res<std::span<const u8>> unpacked_source(const Request& r, u8 bc, std::vector<u8
 Res<usize> unpack(const Request& r, u8 bc, const bcpack::Tables* tables, std::span<const u8> source,
                   std::span<u8> out) {
   if (tables != nullptr) {
+    const mip_io::Timer timer(&mip_io::Sample::decode);
     if (auto ok = bcpack::decode(bc, source, out, *tables); !ok)
       return std::unexpected(fail(r, kInvalidData, errc_text(ok.error().code)));
     return out.size();
@@ -820,6 +835,7 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
   const auto wanted = store::Wanted::of(r, file_id(r));
   const auto stored = wanted ? wanted->get() : std::nullopt;
   if (wanted && stored) {
+    if (mip_io::current) mip_io::current->cached = true;
     const auto bytes = stored->bytes();
     if (store::check()) {
       std::vector<u8> decoded(size), storage;
@@ -853,6 +869,39 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
   return {};
 }
 
+// Only sampled workers publish. Log outside the queue lock, once per 64
+// samples. A read may be one piece of a mip, so only some include detiling.
+void report_mip_io(const mip_io::Sample& s, double queue, double total, bool ok) {
+  struct Window {
+    u64 reads = 0, cached = 0, failed = 0, detiled = 0;
+    double queue = 0, read = 0, decode = 0, detile = 0, total = 0, worst = 0, max_queue = 0;
+  };
+  static std::mutex mu;
+  static Window pending;
+  Window w;
+  {
+    const std::lock_guard guard(mu);
+    ++pending.reads;
+    pending.cached += s.cached;
+    pending.failed += !ok;
+    pending.detiled += s.detile > 0;
+    pending.queue += queue;
+    pending.read += s.read;
+    pending.decode += s.decode;
+    pending.detile += s.detile;
+    pending.total += total;
+    pending.max_queue = std::max(pending.max_queue, queue);
+    pending.worst = std::max(pending.worst, total);
+    if (pending.reads < 64) return;
+    w = std::exchange(pending, Window{});
+  }
+  log_text(Level::Info, "dstorage",
+           std::format("mip io: reads={} cached={} failed={} detiled={} queue_ms={:.3f} read_ms={:.3f} "
+                       "decode_ms={:.3f} detile_ms={:.3f} total_ms={:.3f} max_queue_ms={:.3f} worst_ms={:.3f}",
+                       w.reads, w.cached, w.failed, w.detiled, w.queue, w.read, w.decode, w.detile, w.total,
+                       w.max_queue, w.worst));
+}
+
 // A worker: runs the next read of the most deserving queue.
 void work(Scheduler* s) {
   // Decompression stays below the title's threads.
@@ -865,6 +914,10 @@ void work(Scheduler* s) {
       continue;
     }
     lock.unlock();
+    const bool sample = job->queued != mip_io::Clock::time_point{};
+    mip_io::Sample io;
+    const auto started = sample ? mip_io::Clock::now() : mip_io::Clock::time_point{};
+    if (sample) mip_io::current = &io;
     const auto result = execute(job->request, job->into);
     perf::dstorage_done(job->submitted, job->started, job->request.destination_size);
     // The source's staging is given back before the mip buffer lands, so
@@ -880,6 +933,12 @@ void work(Scheduler* s) {
     // failed), and the buffer it completes is detiled and its copy queued
     // here, before the status entry after it is written. Its hold goes with it.
     if (job->into) mips_landed(*std::exchange(job->into, std::nullopt), result.has_value());
+    if (sample) {
+      mip_io::current = nullptr;
+      using Ms = std::chrono::duration<double, std::milli>;
+      report_mip_io(io, Ms(started - job->queued).count(), Ms(mip_io::Clock::now() - job->queued).count(),
+                    result.has_value());
+    }
     lock.lock();
     s->lanes.finish(*job, result ? std::nullopt : std::optional<Hresult>(result.error()));
     if (std::exchange(s->lanes.starved, false)) s->work.notify_all();

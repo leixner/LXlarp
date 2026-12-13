@@ -185,7 +185,7 @@ inline constexpr u64 kBurstGuard = u64{256} << 20;
   return own - budget < allowance ? own : budget + allowance;
 }
 struct StreamOptions {
-  bool wide = false, large = false, raised = false;
+  bool wide = false, large = false, raised = false, multi = false;
 };
 [[nodiscard]] constexpr u64 raised_pool(u64 base, u64 own, u64 process, u64 physical, u64 spare, u64 reserve) noexcept {
   constexpr u64 target = u64{2800} << 20;

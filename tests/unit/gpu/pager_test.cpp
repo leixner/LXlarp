@@ -472,7 +472,7 @@ TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
     pg::PagerHooks hooks;
     hooks.host_adapter_memory = [] { return u64{8} << 30; };
     pg::set_pager_hooks(hooks);
-    pd::set_stream_options_for_tests(reuse, false);
+    pd::set_stream_options_for_tests(reuse, false, {false, false, false, true});
     g_title.budget = 3000 * kMib;
     pg::install(where(), in_flight, std::nullopt);
     pg::open(a.base, a.len);
@@ -482,6 +482,16 @@ TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
     g_title.used = initial;
     Map first(1, 0, {4096}), rest(1, 0, {15 * 4096}), other(0, 1, {4096});
     REQUIRE(pg::alloc_map(first.bytes));
+    Map mixed(1, 1, {4096, 4096}), pair(2, 0, {4096, 2 * 4096});
+    CHECK(!pg::alloc_map(mixed.bytes));
+    CHECK(mixed.at(0) == 0 && mixed.at(1) == 0 && mixed.base() == 0);
+    CHECK(pg::alloc_map(pair.bytes) == reuse);
+    if (reuse) {
+      CHECK(pair.base() == first.base() + 4096 && pair.at(1) == first.base() + 8192);
+      CHECK(g_title.used == g_title.budget && pd::committed_bytes() == kPage);
+      pg::free_map(pair.bytes);
+    }
+    g_title.starved = 0;
     CHECK(pg::alloc_map(rest.bytes) == reuse);
     CHECK(g_title.used == g_title.budget && pd::committed_bytes() == kPage);
     if (reuse) {
