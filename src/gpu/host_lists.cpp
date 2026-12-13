@@ -178,13 +178,17 @@ ListRef prelude_list(const Host& host) {
   return closed_list(host, allocators::kDirect);
 }
 
+std::atomic<CardClock*> g_clock_fast{nullptr};
+
 CardClock* current_card_clock() {
+  if (CardClock* const fast = g_clock_fast.load(std::memory_order_acquire)) [[likely]] return fast;
   ClockCell& cell = clock_cell();
   std::lock_guard lock(cell.mu);
   return cell.clock;
 }
 
 CardClock* card_clock(const Host& host) {
+  if (CardClock* const fast = g_clock_fast.load(std::memory_order_acquire)) [[likely]] return fast;
   ClockCell& cell = clock_cell();
   std::lock_guard lock(cell.mu);
   if (!cell.made) {
@@ -219,6 +223,7 @@ CardClock* card_clock(const Host& host) {
         say(Level::Warn, std::format("card's clock: no thread; its held times stay 0 error={}", *e));
       }
     }
+    g_clock_fast.store(clock, std::memory_order_release);
   }
   return clock;
 }
@@ -317,6 +322,7 @@ void fill_lists_hooks() {
 
 namespace detail {
 void reset_card_clock() noexcept {
+  g_clock_fast.store(nullptr, std::memory_order_release);
   ClockCell& cell = clock_cell();
   std::lock_guard lock(cell.mu);
   cell.made = false;

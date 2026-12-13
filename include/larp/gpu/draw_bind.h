@@ -223,12 +223,16 @@ template <class A, class St, class P>
               st.host_word(compute, static_cast<u32>(u.root), u.slot, u.dword, memory ? &*memory : nullptr);
           continue;
         }
-        const auto listed = std::find_if(made.begin(), made.end(), [&](const std::pair<u8, u32>& m) {
-          return m.first == u.slot && u.root == shader::RootType::Table;
-        });
         u32 value = 0;
-        if (listed != made.end()) {
-          value = listed->second;
+        if (u.root == shader::RootType::Table) {
+          const auto listed = std::find_if(made.begin(), made.end(), [&](const std::pair<u8, u32>& m) {
+            return m.first == u.slot;
+          });
+          if (listed != made.end()) {
+            value = listed->second;
+          } else {
+            value = st.user_value(compute, u.slot, u.root, u.dword);
+          }
         } else {
           value = st.user_value(compute, u.slot, u.root, u.dword);
         }
@@ -307,9 +311,15 @@ template <class A, class St, class P>
         // A constant buffer view inside a block the list handed out: the
         // block's bytes (on 256 bytes of it only).
         std::optional<u64> gpu;
-        if (const auto block = st.upload_view(list, address)) {
-          const u64 at = std::get<2>(*block);
-          if (at % 256 == 0) gpu = at;
+        if constexpr (requires { st.upload_view_gpu(list, address); }) {
+          if (const auto at = st.upload_view_gpu(list, address)) {
+            if (*at % 256 == 0) gpu = *at;
+          }
+        } else {
+          if (const auto block = st.upload_view(list, address)) {
+            const u64 at = std::get<2>(*block);
+            if (at % 256 == 0) gpu = at;
+          }
         }
         if (!gpu) gpu = a.root_view(st, list, address, size);
         if (!gpu) continue;

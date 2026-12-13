@@ -18,6 +18,7 @@ void install() {
   d.tablefill_noted = [](u64 handle) { return noted(handle); };
   d.tablefill_unfilled = [](u64 handle) { return unfilled(handle); };
   draw::set_draw_hooks(d);
+  draw::register_direct_tablefill_add(d.tablefill_add);
 
   draw::ListsHooks l = draw::lists_hooks();
   l.tablefill_writes = [](u32 i) { return writes(i); };

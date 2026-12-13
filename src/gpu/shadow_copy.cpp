@@ -392,6 +392,7 @@ void Shadow::closing(usize address, usize n) {
   if (pending.contains(range)) return;
   pending.push(range);
   pending.close(range);
+  has_pending.store(true, std::memory_order_release);
 }
 
 void Shadow::writing(usize address, usize n) {
@@ -413,6 +414,7 @@ void Shadow::writing(usize address, usize n) {
   // In the card's memory: no snapshot.
   if (card) {
     pending.push(range);
+    has_pending.store(true, std::memory_order_release);
     return;
   }
   // The parts no declared range holds yet: their bytes are taken now.
@@ -433,6 +435,7 @@ void Shadow::writing(usize address, usize n) {
     parts = std::move(rest);
   }
   pending.push(range);
+  has_pending.store(true, std::memory_order_release);
   usize taken_bytes = 0;
   for (const Range& p : parts) taken_bytes += p.second > p.first ? p.second - p.first : 0;
   g_counters.back_class[window ? 0 : 1].fetch_add(taken_bytes, kRelaxed);
@@ -531,6 +534,7 @@ void Shadow::copy_back_done(std::span<const Range> ranges) {
   if (!free.empty()) {
     std::sort(free.begin(), free.end());
     pending.retain([&](const Range& r) { return !std::binary_search(free.begin(), free.end(), r); });
+    has_pending.store(!pending.list().empty(), std::memory_order_release);
   }
   if (!pending.list().empty() || card) return;
   std::optional<std::vector<u8>> bytes;
@@ -556,6 +560,7 @@ void Shadow::copy_back_done(std::span<const Range> ranges) {
 }
 
 bool Shadow::writes_pending() {
+  if (!has_pending.load(std::memory_order_acquire)) return false;
   std::lock_guard guard(pending_lock);
   return !pending.list().empty();
 }
@@ -678,7 +683,7 @@ usize Shadow::update(usize address, usize n) {
   const usize from = std::max(address, s), to = std::min(address + n, e);
   if (from >= to) return 0;
   std::vector<Range> held_ranges;
-  {
+  if (has_pending.load(std::memory_order_acquire)) {
     std::lock_guard guard(pending_lock);
     for (const Range& r : pending.list()) {
       if (r.first < to && r.second > from) held_ranges.push_back(r);
@@ -884,6 +889,7 @@ std::vector<Range> Shadow::cut(std::span<const Range> ranges) const {
 
 std::vector<Range> Shadow::busy(usize from, usize to) {
   std::vector<Range> out;
+  if (!has_pending.load(std::memory_order_acquire)) return out;
   std::lock_guard guard(pending_lock);
   for (const Range& r : pending.list()) {
     if (r.first < to && r.second > from) out.emplace_back(std::max(r.first, from), std::min(r.second, to));

@@ -101,6 +101,7 @@ LatePlan& late_plan() noexcept {
 
 Gathered& Batch::entry(const std::shared_ptr<shadow::Shadow>& shadow) {
   const auto key = reinterpret_cast<usize>(shadow.get());
+  if (key == last_key_ && last_at_ < refreshes_.size()) [[likely]] return refreshes_[last_at_];
   usize at = 0;
   if (const auto it = index_.find(key); it != index_.end()) {
     at = it->second;
@@ -109,6 +110,8 @@ Gathered& Batch::entry(const std::shared_ptr<shadow::Shadow>& shadow) {
     refreshes_.push_back(Gathered{shadow, ~usize{0}, 0, {}});
     at = refreshes_.size() - 1;
   }
+  last_key_ = key;
+  last_at_ = at;
   return refreshes_[at];
 }
 
@@ -133,6 +136,8 @@ bool Batch::has(const std::shared_ptr<shadow::Shadow>& shadow) const {
 void Batch::flush_one(const std::shared_ptr<shadow::Shadow>& shadow) {
   const auto it = index_.find(reinterpret_cast<usize>(shadow.get()));
   if (it == index_.end()) return;
+  last_key_ = 0;
+  last_at_ = 0;
   const usize at = it->second;
   index_.erase(it);
   // swap_remove: the last entry takes its place.
@@ -168,6 +173,8 @@ void Batch::title_written() { flush(); }
 void Batch::flush() {
   auto& preparing = report_counters().preparing;
   index_.clear();
+  last_key_ = 0;
+  last_at_ = 0;
   // One write-watch asking for the copies that lie close together, not one per copy (skipped when ask_once already
   // covers the submission).
   const bool ahead = refreshes_.size() > 1 && !(c().watch_kept != nullptr && c().watch_kept());
@@ -275,16 +282,19 @@ bool HostList::run_deferred(Batch& batch) const {
   }
   if (!had_deferred) return false;
   const std::lock_guard lock(deferred_mu);
+  const auto& planned = host::late_plan().planned;
+  const bool has_plan = !planned.empty();
   for (host::Step& step : deferred.copies) {
     using K = host::Step::Kind;
     // Timed only where it is counted (the CPU's copies, fills and steps of ours).
     const bool timed = step.kind == K::Copy || step.kind == K::Fill || step.kind == K::Run || step.kind == K::Host ||
                        step.kind == K::HostRead;
     const u64 started = timed ? c.now_us() : 0;
-    const usize key = reinterpret_cast<usize>(&step);
-    const auto& planned = host::late_plan().planned;
-    const auto found = planned.find(key);
-    const Planned* plan = found == planned.end() ? nullptr : &found->second;
+    const Planned* plan = nullptr;
+    if (has_plan) {
+      const auto found = planned.find(reinterpret_cast<usize>(&step));
+      if (found != planned.end()) plan = &found->second;
+    }
     usize copied = 0;
     switch (step.kind) {
       case K::Copy: {

@@ -166,6 +166,7 @@ struct Shadow {
   // how many submissions declared each (`flights`, locked inside `pending`'s lock).
   std::mutex pending_lock;
   detail::Pending pending;
+  std::atomic<bool> has_pending{false};
   std::mutex flights_lock;
   detail::Flights flights;
   // The copy's bytes before the submission ran, for the ranges of `pending`.

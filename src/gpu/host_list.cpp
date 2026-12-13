@@ -189,10 +189,14 @@ Named& named_of(FlatMap<usize, Named>& named, const std::shared_ptr<resource::Ho
 }  // namespace
 
 bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostTexture>& copy, u32 wanted) const {
-  const host::HostListCalls& c = calls();
   const u32 legal = host::legal_for(copy->flags(), wanted);
   if (copy->rest().has_value()) own_use(copy, wanted);
-  if (c.copyback_writes(legal) && c.deferred_wrote != nullptr) c.deferred_wrote(*this, key(resource), copy);
+  if (host::g_calls.load(std::memory_order_relaxed) == nullptr) [[likely]] {
+    if (host::copyback_writes(legal)) note_wrote(key(resource), copy);
+  } else {
+    const host::HostListCalls& c = calls();
+    if (c.copyback_writes(legal) && c.deferred_wrote != nullptr) c.deferred_wrote(*this, key(resource), copy);
+  }
   // (By what the title asks: unordered access to a depth texture, which its host copy's flags do not allow, writes
   // its twin.)
   const bool write = (wanted & host::WRITE_STATES) != 0;
@@ -367,7 +371,9 @@ Repeat HostList::repeat() const noexcept {
 
 void HostList::mark_hudless(u64 id) const noexcept { hudless_.store(id, std::memory_order_relaxed); }
 u64 HostList::hudless() const noexcept { return hudless_.load(std::memory_order_relaxed); }
-u64 HostList::take_hudless() const noexcept { return hudless_.exchange(0, std::memory_order_relaxed); }
+u64 HostList::take_hudless() const noexcept {
+  return hudless_.load(std::memory_order_relaxed) == 0 ? 0 : hudless_.exchange(0, std::memory_order_relaxed);
+}
 
 void HostList::noted_barrier() const noexcept { has_barrier.store(true, std::memory_order_relaxed); }
 
@@ -702,6 +708,12 @@ ID3D12GraphicsCommandList* HostList::record_behind(
 }
 
 void HostList::note_program(std::string (*what)(const void* context), const void* context) const {
+  if (host::g_calls.load(std::memory_order_relaxed) == nullptr) [[likely]] {
+    const auto on = host::report_hooks().dred_on;
+    if (on == nullptr || !on()) [[likely]] return;
+    marker(what(context), std::nullopt);
+    return;
+  }
   if (dred(calls())) marker(what(context), std::nullopt);
 }
 

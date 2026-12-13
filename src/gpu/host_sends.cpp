@@ -43,6 +43,10 @@ usize add(usize a, u64 b) noexcept {
 // The submitzones::host closure's end: `list` closed and sent to `queue`.
 std::expected<void, WinError> close_and_execute(void* queue, ID3D12GraphicsCommandList* list) {
   if (auto closed = l().close(list); !closed) return std::unexpected(closed.error());
+  if (l().cast_command_list == real_lists_calls().cast_command_list) [[likely]] {
+    c().execute(queue, static_cast<ID3D12CommandList*>(list));
+    return {};
+  }
   auto cl = l().cast_command_list(list);
   if (!cl) return std::unexpected(cl.error());
   c().execute(queue, *cl);
@@ -160,8 +164,10 @@ void small_and_heap_send(Host& host, u64 number) {
       c().sparse_send();
       c().copies_behind_tiles(host);
     }
-    std::vector<CopyRef> copies;
-    copies.reserve(total);
+    thread_local std::vector<CopyRef> copies_pool;
+    copies_pool.clear();
+    if (copies_pool.capacity() < total) copies_pool.reserve(total);
+    std::vector<CopyRef>& copies = copies_pool;
     for (const pieces::CopyUp& p : pieces) {
       copies.push_back(CopyRef{static_cast<CopyClass>(p.copy_class), res(p.to), res(p.from), p.offset, p.at, p.len});
     }

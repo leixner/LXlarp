@@ -69,10 +69,10 @@ Piece Staging::cut_current(u64 piece) {
   return Piece{a.buffer, at, a.data + at, i};
 }
 
-void Staging::taken(std::optional<usize> arena, u64 number) noexcept {
+void Staging::taken(std::optional<usize> arena, u64 number, u32 count) noexcept {
   if (!arena) return;
   detail::Usage& usage = arenas_[*arena]->usage;
-  if (usage.waiting != 0) --usage.waiting;
+  usage.waiting = usage.waiting >= count ? usage.waiting - count : 0;
   usage.sent_in = std::max(usage.sent_in, number);
 }
 

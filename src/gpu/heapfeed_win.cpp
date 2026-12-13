@@ -291,7 +291,7 @@ std::optional<std::pair<std::vector<Queued>, Kept>> drain(u64 number, usize most
       // push_queued says so only of an empty queue.
       g_queued.store(true, std::memory_order_release);
     }
-    take_queued_pieces(copies, [&](std::optional<usize> arena) { feed.staging.taken(arena, number); });
+    for (const Queued& q : copies) feed.staging.taken(q.arena, number, q.pieces);
     if (!feed.heap) return std::nullopt;
     out.emplace(std::move(copies), feed.heap->buffer);
   }

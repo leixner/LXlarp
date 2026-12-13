@@ -160,6 +160,8 @@ class Batch {
   Gathered& entry(const std::shared_ptr<shadow::Shadow>& shadow);
   std::vector<Gathered> refreshes_;
   std::unordered_map<usize, usize> index_;
+  usize last_key_ = 0;
+  usize last_at_ = 0;
 };
 
 }  // namespace larp::gpu::host
