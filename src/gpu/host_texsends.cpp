@@ -462,12 +462,19 @@ void mips_send(Host& host, u64 number) {
     }
   }
   ops.clear();
-  if (!parallel_mirrors_enabled()) {
+  // Small groups rarely amortize a temporary slot vector. Keep each
+  // lookup adjacent to its remakes, including repeated handles. A large
+  // individual slot list can still use the parallel worker path.
+  const bool parallel = parallel_mirrors_enabled();
+  if (!parallel || shows.size() <= 4) {
     for (auto& each : shows) {
       auto [handle, hosted, promotion] = std::move(each);
       const std::vector<u64> slots = t().slots_showing(handle);
       t().mips_remade(slots.size());
-      for (const u64 slot : slots) t().remake(slot);
+      if (parallel)
+        run_parallel_handles(slots, [](u64 slot) { t().remake(slot); }, false);
+      else
+        for (const u64 slot : slots) t().remake(slot);
     }
   } else {
     std::vector<u64> remakes;
