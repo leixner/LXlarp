@@ -243,6 +243,16 @@ void set_cardmem_hooks(const CardmemHooks& hooks) noexcept;
 void install();
 
 namespace detail {
+
+// Part of the texture reserve can already be present in allocated heaps.
+// This is an estimate, never a claim that a particular placement will fit.
+// Discount fragmentation and keep at least half the reserve outside heaps.
+constexpr u64 heap_credit(u64 reserve, u64 heaps, u64 taken) noexcept {
+  if (!heaps || !taken || taken >= heaps) return 0;
+  const u64 half = (heaps - taken) / 2;
+  const u64 cap = reserve / 2 < (u64{192} << 20) ? reserve / 2 : (u64{192} << 20);
+  return (half < cap ? half : cap) & ~u64{0xffff};
+}
 // The budget under which the alias pool's host copies share memory.
 inline constexpr u64 kShareUnder = u64{10} << 30;
 // The figures from what the system gave and the launch asked (0: nothing).

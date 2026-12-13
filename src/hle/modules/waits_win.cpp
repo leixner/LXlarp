@@ -13,6 +13,7 @@
 #include <string>
 
 #include "larp/core/log.h"
+#include "larp/core/render_wait.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/runtime.h"
 #include "larp/hle/sound_class.h"
@@ -108,14 +109,31 @@ u32 parse_wait_spin_us(std::optional<std::string_view> raw) noexcept {
   return std::min(value.value_or(0), kMaxWaitSpinUs);
 }
 
+template <class Wait>
+static u32 timed_wait(u32 timeout_ms, Wait wait) {
+  const auto role = render_wait::role;
+  if (!timeout_ms || role == render_wait::Role::Other || !render_wait::enabled()) return wait();
+  const auto start = detail::now_ns();
+  const u32 result = wait();
+  const DWORD error = GetLastError();
+  const auto elapsed = (detail::now_ns() - start) / 1000;
+  render_wait::peak(role == render_wait::Role::Record ? render_wait::record_us : render_wait::submit_us, elapsed);
+  SetLastError(error);
+  return result;
+}
+
 u32 WaitForSingleObject(void* handle, u32 timeout_ms) {
-  return wait_with_spin(timeout_ms, wait_spin_us(),
-                        [&](u32 timeout) -> u32 { return ::WaitForSingleObject(handle, timeout); });
+  return timed_wait(timeout_ms, [&] {
+    return wait_with_spin(timeout_ms, wait_spin_us(),
+                          [&](u32 timeout) -> u32 { return ::WaitForSingleObject(handle, timeout); });
+  });
 }
 
 u32 WaitForSingleObjectEx(void* handle, u32 timeout_ms, i32 alertable) {
-  return wait_ex_with_spin(timeout_ms, wait_spin_us(), alertable, [&](u32 timeout, i32 alert) -> u32 {
-    return ::WaitForSingleObjectEx(handle, timeout, alert);
+  return timed_wait(timeout_ms, [&] {
+    return wait_ex_with_spin(timeout_ms, wait_spin_us(), alertable, [&](u32 timeout, i32 alert) -> u32 {
+      return ::WaitForSingleObjectEx(handle, timeout, alert);
+    });
   });
 }
 
@@ -124,18 +142,18 @@ u32 WaitForSingleObjectEx(void* handle, u32 timeout_ms, i32 alertable) {
 // so the address is always the title's call site.
 LARP_HLE_NOINLINE void Sleep(u32 ms) { sleep_from(ms, LARP_HLE_RETURN_ADDRESS()); }
 
-HleModule module_with(u32 spin_us) {
+HleModule module_with(u32 spin_us, bool trace) {
   static constexpr std::string_view kDlls[] = {"kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"};
   HleModule module{"waits", kDlls, {LARP_HLE_EXPORT(Sleep)}};
   // The waits are not hooked at all unless asked for: by default no wait
   // gains a branch or a read.
-  if (spin_us != 0) {
+  if (spin_us != 0 || trace) {
     module.exports.push_back(LARP_HLE_EXPORT(WaitForSingleObject));
     module.exports.push_back(LARP_HLE_EXPORT(WaitForSingleObjectEx));
   }
   return module;
 }
 
-HleModule module() { return module_with(wait_spin_us()); }
+HleModule module() { return module_with(wait_spin_us(), render_wait::enabled()); }
 
 }  // namespace larp::hle::waits

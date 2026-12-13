@@ -73,19 +73,24 @@ std::pair<std::optional<Figures>, u64> look() {
   l.figures.reset();
   if (std::array<u64, 4> v{}; g_hooks.host_video_memory != nullptr && g_hooks.host_video_memory(&v))
     l.figures = detail::figures_of(v[0], v[1], asked);
-  u64 spare = 0;
+  static const bool account_free = env::var(L"LARP_STREAM_HEAP_CREDIT") == "1";
+  const auto heaps = texheap::bytes();
+  l.heaps = heaps ? (*heaps)[0] : 0;
+  u64 spare = 0, credit = 0;
   if (l.figures && l.figures->used < l.figures->target()) {
     const u64 room = l.figures->target() - l.figures->used;
-    if (room > l.figures->reserve()) spare = room - l.figures->reserve();
+    const u64 reserve = l.figures->reserve();
+    if (room > reserve) {
+      spare = room - reserve;
+      if (account_free && heaps) credit = detail::heap_credit(reserve, l.heaps, (*heaps)[1]);
+    }
   }
-  pager::stream_headroom(spare);
+  pager::stream_headroom(spare, credit);
   if (l.figures) {
     // LarpCity Neo: the reservation (LARP_NEO_CARD_RESERVE, common/0002) and the advisor's line (common/0003).
     neo::card::looked(l.figures->system, l.figures->target());
     neo::advisor::looked(l.figures->system, l.figures->used);
   }
-  l.heaps = 0;
-  if (const auto b = texheap::bytes()) l.heaps = (*b)[0];
   g_placed_since.store(0, std::memory_order_relaxed);
   l.frame = frame;
   l.at = std::chrono::steady_clock::now();

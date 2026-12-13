@@ -119,7 +119,7 @@ void band_sample(bool eligible, bool advanced, bool wider, u32 band) noexcept;
 
 // Pass the latest card-memory headroom after the renderer's margin and
 // cache reserve. No driver query or card-memory lock on a title allocation.
-void stream_headroom(u64 bytes) noexcept;
+void stream_headroom(u64 bytes, u64 heap_credit = 0) noexcept;
 
 struct PagerHooks {
   // host::host()'s adapter_memory() (null, or no host: 0).

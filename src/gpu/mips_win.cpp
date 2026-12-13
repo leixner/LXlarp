@@ -492,7 +492,23 @@ bool identity_trace() {
 // Fixed watch list independent of the rotating coarse texture sample.
 // A texture can occur on multiple handles. The levels below are the most
 // recent observations for this content, never a screen-space identification.
+struct HandleEvent {
+  Content id;
+  u64 handle, frame;
+  const char* action;
+  u32 from, to;
+};
 struct WatchList {
+  std::array<HandleEvent, 128> events{};
+  usize used = 0, lost = 0;
+  void note(const Record& r, u64 handle, const char* action, u32 from, u32 to) {
+    if (!count || !r.range.content || r.range.cpu_read || !find(*r.range.content)) return;
+    if (used == events.size()) {
+      ++lost;
+      return;
+    }
+    events[used++] = {*r.range.content, handle, frame::current(), action, from, to};
+  }
   std::array<TextureTrace, 32> rows{};
   usize count = 0;
   WatchList() {
@@ -828,7 +844,9 @@ u64 insert(Mips& m, Record&& rec) {
   if (rec.range.content && !rec.range.cpu_read)
     if (auto* row = m.watch.find(*rec.range.content)) ++row->live;
   slot.record.emplace(std::move(rec));
-  return handle_of(index, slot.generation);
+  const auto handle = handle_of(index, slot.generation);
+  m.watch.note(*slot.record, handle, "create", slot.record->target, slot.record->target);
+  return handle;
 }
 
 // `handle`'s record goes and its index is free: a handle used from now on
@@ -843,6 +861,7 @@ void free_handle(Mips& m, u64 handle) {
       row->dirty = true;
     }
   }
+  if (slot.record) m.watch.note(*slot.record, handle, "release", slot.record->target, slot.record->target);
   slot.record.reset();
   slot.generation = static_cast<u16>(slot.generation + 1);
   if (slot.generation == 0) slot.generation = 1;
@@ -1026,6 +1045,7 @@ void exchange(u64 handle, const Record& r, u32 first, std::shared_ptr<const Shap
   Op shows;
   shows.promotion = promotion;
   if (auto* sample = texture_sample(mips_locked(), r.range)) {
+    mips_locked().watch.note(r, handle, "exchange", r.shown ? r.shown->first : first, first);
     sample->shown = first;
     sample->dirty = true;
   }
@@ -1415,6 +1435,7 @@ void set_levels(u64 handle, u32 first) {
     return;
   }
   const u32 before = r->target;
+  if (before != first) m.watch.note(*r, handle, first > before ? "demote" : "promote", before, first);
   open_change(m.store, *r, first, {first, std::max(before, first)});
 }
 
@@ -1551,6 +1572,7 @@ void view_of(const std::array<u32, 14>& resource, const std::array<u32, 16>& des
       // Levels below those shown that a change still on its way brings: the
       // title swapped them in before their reads landed.
       if (auto* sample = texture_sample(mips_locked(), r->range)) {
+        mips_locked().watch.note(*r, handle, "view", r->shown ? r->shown->first : r->target, first);
         sample->view = first;
         ++sample->views;
         sample->dirty = true;
@@ -2202,6 +2224,8 @@ void line(f64 /*frames*/) {
     TextureSamples samples;
     std::array<TextureTrace, 32> watched{};
     usize reported = 0;
+    std::array<HandleEvent, 128> events{};
+    usize used = 0, lost = 0;
     usize changed = 0;
     {
       const std::unique_lock lock(g_mu, std::try_to_lock);
@@ -2209,6 +2233,9 @@ void line(f64 /*frames*/) {
         s = g_stats;
         if (identity_trace()) {
           auto& watch = mips_locked().watch;
+          used = std::exchange(watch.used, 0);
+          lost = std::exchange(watch.lost, 0);
+          std::copy_n(watch.events.begin(), used, events.begin());
           for (usize i = 0; i < watch.count; ++i) {
             auto& row = watch.rows[i];
             if (row.dirty || row.live) watched[reported++] = row;
@@ -2228,6 +2255,13 @@ void line(f64 /*frames*/) {
         s.hot_hits = std::exchange(store.hot_hits, 0);
         g_stats = {};
       }
+    }
+    if (lost) log_text(Level::Info, kModule, fmt("mip events lost=%zu", lost));
+    for (usize i = 0; i < used; ++i) {
+      const auto& e = events[i];
+      log_text(Level::Info, kModule,
+               fmt("mip event: %08x/%u handle=%llx frame=%llu %s from=%u to=%u",
+                   e.id.path, e.id.index, ull(e.handle), ull(e.frame), e.action, e.from, e.to));
     }
     for (usize i = 0; i < reported; ++i) {
       const auto& t = watched[i];

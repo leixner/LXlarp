@@ -379,7 +379,8 @@ TEST(hle1_waits_spin_setting_is_off_by_default_and_bounded) {
   CHECK(waits::parse_wait_spin_us("99999999999") == 0);
   CHECK(waits::parse_wait_spin_us("not-a-number") == 0);
 
-  // The waits are exported only for a window.
+  // Timing alone must not enable spin or change the default exports.
+  CHECK(waits::module_with(0, true).exports.size() == 3);
   CHECK(waits::module_with(0).exports.size() == 1);
   const hle::HleModule spun = waits::module_with(50);
   REQUIRE(spun.exports.size() == 3);

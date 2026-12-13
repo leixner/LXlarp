@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "larp/core/log.h"
+#include "larp/core/render_wait.h"
 #include "larp/gpu/fence.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/queue.h"
@@ -192,6 +193,15 @@ void present_interval(u64 before, u64 at) {
                            "landing_us={} pipeline_make_us={} pipeline_wait_us={}",
                            duration, capacity, drain, worker, fence_wait, landing, make, pipeline_wait));
   }
+  if (render_wait::enabled()) {
+    const auto recording = render_wait::record_us.exchange(0, kRelaxed);
+    const auto submitting = render_wait::submit_us.exchange(0, kRelaxed);
+    const auto sleeping = render_wait::sleep_us.exchange(0, kRelaxed);
+    if (duration >= 120000)
+      log_text(Level::Info, kModule,
+               std::format("render waits: interval_us={} recording_us={} submitting_us={} sleep_us={}",
+                           duration, recording, submitting, sleeping));
+  }
   if (duration < 120000) return;
   log_text(Level::Info, kModule,
            std::format("submit activity: interval_us={} thread_cpu_us={} valid={} draw_mask={:x} execute_mask={:x}",
@@ -302,11 +312,15 @@ void happened(Then what) {
     thread_local u64 last_present = 0, last_bit = 0;
     const auto bit = detail::activity_bit(ms);
     if (what == Then::Execute) {
+      render_wait::role = render_wait::Role::Submit;
       g_execute_mask.fetch_or(bit, kRelaxed);
-    } else if (last_present != present || last_bit != bit) {
-      last_present = present;
-      last_bit = bit;
-      g_draw_mask.fetch_or(bit, kRelaxed);
+    } else {
+      render_wait::role = render_wait::Role::Record;
+      if (last_present != present || last_bit != bit) {
+        last_present = present;
+        last_bit = bit;
+        g_draw_mask.fetch_or(bit, kRelaxed);
+      }
     }
   }
   timeline().rows[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
@@ -318,7 +332,10 @@ bool begin(Call what) {
     case Call::Present: {
       const auto at = now();
       const auto before = g_present_at.exchange(at, kRelaxed);
-      if (hitch_trace()) present_interval(before, at);
+      if (hitch_trace()) {
+        render_wait::role = render_wait::Role::Submit;
+        present_interval(before, at);
+      }
       break;
     }
     case Call::Execute:
@@ -392,6 +409,8 @@ void title_sleep(uptr at, u32 ms, void (*sleep)(u32 ms)) {
   }
   sleep(ms);
   const Clock::time_point returned = Clock::now();
+  if (render_wait::role != render_wait::Role::Other && render_wait::enabled())
+    render_wait::peak(render_wait::sleep_us, micros(returned - began));
   sums[0].fetch_add(1, kRelaxed);
   sums[1].fetch_add(nanos(returned - began), kRelaxed);
   fetch_max(sums[3], ms);

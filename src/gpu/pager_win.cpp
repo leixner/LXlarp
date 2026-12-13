@@ -63,10 +63,11 @@ std::atomic<u64> g_partial_hits{0}, g_too_large{0}, g_no_spare{0}, g_cap_hit{0};
 std::atomic<u64> g_burst_ceiling{0};
 std::optional<bool> g_test_reuse, g_test_burst;
 StreamOptions g_test_options;
+std::atomic<u64> g_burst_room{0};
 std::atomic<u64> g_spare{0}, g_reserve{kBurstBytes};
 u64 g_max_map = kBurstMaxMap;
 u64 available_burst() {
-  return burst_allowance(g_spare.load(std::memory_order_relaxed), g_reserve.load(std::memory_order_relaxed),
+  return burst_allowance(g_burst_room.load(std::memory_order_relaxed), g_reserve.load(std::memory_order_relaxed),
                          g_adaptive.load(std::memory_order_relaxed));
 }
 std::atomic<u64> g_reuse_hits{0};
@@ -855,9 +856,13 @@ u64 small_reserve_ceiling() noexcept { return g_native_budget.load(std::memory_o
 
 }  // namespace detail
 
-void stream_headroom(u64 bytes) noexcept {
+void stream_headroom(u64 bytes, u64 heap_credit) noexcept {
   // Do not reclaim any live allocations when room falls. Future hand-outs
   // immediately return to the ordinary ceiling until the next good sample.
+  // Only runtime burst admission sees this estimate. Startup pool sizing
+  // and base-pool prefetch still require actual unused card headroom.
+  const u64 room = bytes && heap_credit <= ~u64{0} - bytes ? bytes + heap_credit : bytes;
+  g_burst_room.store(room, std::memory_order_relaxed);
   g_spare.store(bytes, std::memory_order_relaxed);
 }
 
@@ -1289,8 +1294,9 @@ void line(f64 frames) {
     const auto cap = g_cap_hit.exchange(0, std::memory_order_relaxed);
     if (partial || large || spare || cap || sizes.burst_total)
       log_text(Level::Info, kModule,
-               std::format("pager admission: partial_admitted={} over_map={} guard_blocked={} cap_blocked={} spare_kib={} allowance_kib={}",
-                           partial, large, spare, cap, g_spare.load(std::memory_order_relaxed) >> 10, available_burst() >> 10));
+               std::format("pager admission: partial_admitted={} over_map={} guard_blocked={} cap_blocked={} spare_kib={} allowance_kib={} adjusted_kib={}",
+                           partial, large, spare, cap, g_spare.load(std::memory_order_relaxed) >> 10,
+                           available_burst() >> 10, g_burst_room.load(std::memory_order_relaxed) >> 10));
     if (n[kRefusedBudget] || sizes.burst_total)
       log_text(Level::Info, kModule,
                std::format("pager map sizes KiB (<=256,<=512,<=1024,<=2048,<=4096,<=8192,>8192): "

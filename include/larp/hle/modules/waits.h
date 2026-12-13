@@ -43,12 +43,12 @@ template <class Wait>
 u32 wait_ex_with_spin(u32 timeout_ms, u32 spin_us, i32 alertable, Wait&& wait);
 
 // The title's waits, with the optional poll before blocking. Exported only
-// when `LARP_WAIT_SPIN_US` asks for a window.
+// for a spin window or explicit render wait timing.
 u32 WaitForSingleObject(void* handle, u32 timeout_ms);
 u32 WaitForSingleObjectEx(void* handle, u32 timeout_ms, i32 alertable);
 
 // The module for a spin window (module() reads `LARP_WAIT_SPIN_US` once).
-[[nodiscard]] HleModule module_with(u32 spin_us);
+[[nodiscard]] HleModule module_with(u32 spin_us, bool trace = false);
 [[nodiscard]] HleModule module();
 
 namespace detail {

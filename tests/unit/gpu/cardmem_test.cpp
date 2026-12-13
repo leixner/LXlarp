@@ -77,6 +77,17 @@ constexpr u64 kMib = u64{1} << 20;
 
 }  // namespace
 
+TEST(gpu_cardmem_heap_credit_discounts_fragmentation_and_caps_the_reserve) {
+  using cm::detail::heap_credit;
+  CHECK(heap_credit(400 * kMib, 0, 0) == 0);
+  CHECK(heap_credit(400 * kMib, 500 * kMib, 0) == 0);
+  CHECK(heap_credit(400 * kMib, 500 * kMib, 501 * kMib) == 0);
+  CHECK(heap_credit(400 * kMib, 500 * kMib, 300 * kMib) == 100 * kMib);
+  CHECK(heap_credit(400 * kMib, 800 * kMib, 100 * kMib) == 192 * kMib);
+  CHECK(heap_credit(256 * kMib, 800 * kMib, 100 * kMib) == 128 * kMib);
+  CHECK(heap_credit(256 * kMib, 131072, 1) == 0);
+}
+
 TEST(gpu_cardmem_target_and_reserve_follow_the_budget) {
   // A thirty-second of the budget, at least 160 MiB, is the margin (upstream #5690).
   CHECK((cm::Figures{8 * kGib, 8 * kGib, 0}.target() == 8 * kGib - 256 * kMib));
