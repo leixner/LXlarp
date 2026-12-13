@@ -110,6 +110,7 @@ void free_map(u8* map);
 void line(f64 frames);
 void present_probe(u64 compiling, u64 draws);
 [[nodiscard]] bool prefetch_ready() noexcept;
+void band_sample(bool eligible, bool advanced, bool wider, u32 band) noexcept;
 
 // The streamed pool as cardmem's streaming pressure reads it: hand-outs
 // refused since the start, and the title's pool use and budget in bytes. None
@@ -141,6 +142,11 @@ void set_pager_hooks(const PagerHooks& hooks) noexcept;
 void install_hooks();
 
 namespace detail {
+// Only the initial size exclusion is policy. Real charge failures, lack of
+// arena room and every ordinary budget failure still stop prefetch.
+constexpr bool blocks_prefetch(bool initial, u64 bytes, u64 max_map, bool burst_configured) noexcept {
+  return !initial || !burst_configured || bytes <= max_map;
+}
 // Leave room for normal demand inside the pool and its guarded allowance.
 // Wait for eight quiet frames before resuming the earlier distance bands.
 constexpr u32 prefetch_frames(u32 quiet, u64 used, u64 budget, u64 allowance, u64 refused) noexcept {

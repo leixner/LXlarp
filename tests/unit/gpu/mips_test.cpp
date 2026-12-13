@@ -183,6 +183,19 @@ void frames(u32 n) {
 
 }  // namespace
 
+TEST(gpu_mips_churn_reversal_window_is_per_handle) {
+  md::MipHistory a, b;
+  using Step = md::MipHistory::Step;
+  CK(a.observe(3, 2, 1) == Step::None);
+  CK(b.observe(2, 3, 1) == Step::None);
+  CK(a.observe(2, 1, 2) == Step::None);
+  CK(a.observe(1, 2, 10) == Step::Rapid);
+  CK(a.observe(2, 2, 18) == Step::None);
+  CK(a.observe(2, 1, 19) == Step::Turn);
+  CK(a.observe(1, 2, 19) == Step::Rapid);
+  CK(a.observe(2, 1, 1) == Step::None);
+}
+
 TEST(gpu_mips_retain_small_reused_levels_only_over_cold_entries) {
   CK(md::retain_mip(2, 1, 524288, 0, 524288));
   CK(!md::retain_mip(3, 1, 1024, 0, 1024));

@@ -77,6 +77,7 @@ namespace larp::app::cpp_gpu {
 LARP_CPP_GPU_CALLS(LARP_CPP_GPU_DECLARE)
 #undef LARP_CPP_GPU_DECLARE
 [[nodiscard]] bool prefetch_ready() noexcept;
+void band_sample(bool eligible, bool advanced, bool wider, uint32_t band) noexcept;
 
 }  // namespace larp::app::cpp_gpu
 

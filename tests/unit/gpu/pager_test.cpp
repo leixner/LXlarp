@@ -121,6 +121,14 @@ struct Arena {
 
 }  // namespace
 
+TEST(gpu_pager_size_policy_does_not_mask_real_pressure) {
+  CHECK(!pd::blocks_prefetch(true, 9, 8, true));
+  CHECK(pd::blocks_prefetch(true, 8, 8, true));
+  CHECK(pd::blocks_prefetch(false, 9, 8, true));
+  CHECK(pd::blocks_prefetch(true, 9, 8, false));
+  CHECK(pd::prefetch_frames(8, 133 * kMib, 100 * kMib, 64 * kMib, 0) == 0);
+}
+
 TEST(gpu_pager_prefetch_hysteresis) {
   constexpr u64 m = 1u << 20;
   CHECK(pd::prefetch_frames(6, 100*m, 100*m, 64*m, 0) == 7);

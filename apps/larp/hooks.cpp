@@ -788,15 +788,31 @@ u32 stream_band(float d2, const float* thresholds, u32 n, float scale) {
     char value[2]{};
     return GetEnvironmentVariableA("LARP_MIP_NEAR", value, sizeof value) == 1 && value[0] == '1';
   }();
-  bool ahead = false;
+  bool ahead = false, wider = false;
 #if defined(LARP_CPP_GPU) && defined(LARP_GPU_LAYER)
   static const bool enabled = [] {
     char value[2]{};
     return GetEnvironmentVariableA("LARP_MIP_PREFETCH", value, sizeof value) == 1 && value[0] == '1';
   }();
+  static const bool extend = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_MIP_WIDER", value, sizeof value) == 1 && value[0] == '1';
+  }();
   ahead = enabled && layer::cpp() && cpp_gpu::prefetch_ready();
+  wider = ahead && extend;
 #endif
-  return stream_band_of(d2, thresholds, n, scale, layer::cardmem_texture_drop(), near_detail, ahead);
+  const auto drop = layer::cardmem_texture_drop();
+  const auto band = stream_band_of(d2, thresholds, n, scale, drop, near_detail, ahead, wider);
+#if defined(LARP_CPP_GPU) && defined(LARP_GPU_LAYER)
+  // Re-evaluate only one in 64 decisions per thread, against the same inputs.
+  thread_local u32 ordinal = 0;
+  if (enabled && layer::cpp() && (ordinal++ & 63u) == 0) {
+    const auto normal = stream_band_of(d2, thresholds, n, scale, drop, near_detail);
+    const auto prior = wider ? stream_band_of(d2, thresholds, n, scale, drop, near_detail, ahead) : band;
+    cpp_gpu::band_sample(ahead, band > normal, band > prior, band);
+  }
+#endif
+  return band;
 }
 
 // ---------------------------------------------------------------- settings
@@ -1026,7 +1042,7 @@ std::vector<std::pair<uptr, usize>> physical_chunks(const u8* map) {
 // every distance. The title drops the levels through its own jobs and sets
 // its own views; a texture whose class has fewer levels is capped by the
 // title after this, as before.
-u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 drop, bool near_detail, bool prefetch) noexcept {
+u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 drop, bool near_detail, bool prefetch, bool wider) noexcept {
   const float x = d2 * scale;
   // With none the title reads nothing (the pointer need not be one).
   u32 i = 0;
@@ -1038,7 +1054,8 @@ u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 dr
   if (!drop && i && i <= 3) {
     if (prefetch) {
       // Limit the outer ring where many more textures can enter at once.
-      if (thresholds[i - 1] > x / (i == 3 ? 1.1664F : 1.2544F)) --i;
+      const float radius2 = wider ? (i == 3 ? 1.21F : 1.3225F) : (i == 3 ? 1.1664F : 1.2544F);
+      if (thresholds[i - 1] > x / radius2) --i;
     } else if (near_detail && i <= 2 && thresholds[i - 1] > x / 1.1025F) {
       --i;
     }

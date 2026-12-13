@@ -199,6 +199,7 @@ struct Record {
   // Changes not complete, oldest first.
   std::deque<Change> changes;
   u64 next_change = 0;
+  MipHistory history;
   // With `range.cpu_read`: level 0's slices detiled so far, and the image
   // once they all are.
   std::map<u32, std::vector<u8>> cpu_slices;
@@ -536,6 +537,7 @@ struct Latency {
 };
 struct MipStats {
   Latency paths[2]{};
+  u64 turns = 0, rapid_finer = 0, rapid_coarser = 0, rapid_hits = 0, rapid_pending = 0;
   u64 replacements = 0, replacement_hits = 0, lost = 0;
   u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
@@ -725,6 +727,19 @@ void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) 
       sample->last = first;
       sample->coarsest = std::max(sample->coarsest, first);
       sample->finest = std::min(sample->finest, first);
+    }
+    if (c.id != 0 && first != r.target) {
+      const auto step = r.history.observe(r.target, first, frame::current());
+      g_stats.turns += step != MipHistory::Step::None;
+      if (step == MipHistory::Step::Rapid) {
+        if (first < r.target) {
+          ++g_stats.rapid_finer;
+          g_stats.rapid_hits += found;
+        } else {
+          ++g_stats.rapid_coarser;
+        }
+        g_stats.rapid_pending += !r.changes.empty();
+      }
     }
     if (c.id == 0) {
       if (replacing) {
@@ -2162,6 +2177,10 @@ void line(f64 /*frames*/) {
         }
       }
     }
+    if (s.finer || s.coarser)
+      log_text(Level::Info, kModule,
+               fmt("mip churn: turns=%llu rapid_finer=%llu rapid_coarser=%llu rapid_finer_cached=%llu rapid_pending=%llu",
+                   ull(s.turns), ull(s.rapid_finer), ull(s.rapid_coarser), ull(s.rapid_hits), ull(s.rapid_pending)));
     if (s.replacements || s.evictions || s.reuses || s.lost)
       log_text(Level::Info, kModule,
                fmt("mip residency: replacements=%llu hits=%llu evicted=%llu fine_evicted=%llu reused=%llu "

@@ -107,7 +107,9 @@ std::atomic<u64> g_committed{0};
 
 // Hand-outs refused since the start, for any reason: never reset, so a reader
 // takes differences (cardmem's streaming pressure).
-std::atomic<u64> g_refused_total{0};
+std::atomic<u64> g_refused_total{0}, g_pressure_total{0};
+std::atomic<u64> g_band_samples{0}, g_band_ready{0}, g_wider{0};
+std::array<std::atomic<u64>, 4> g_advanced{};
 std::atomic<bool> g_prefetch{false};
 std::atomic<u64> g_ready_frames{0};
 // Count actual sleeps separately from the refusal burst and the generation
@@ -118,13 +120,14 @@ void add(usize i, u64 n) noexcept { g_frame[i].fetch_add(n, std::memory_order_re
 
 // A hand-out of `bytes` refused for the reason `i` (kRefusedBudget or
 // kRefusedRoom): counted, and its bytes summed.
-void refuse(usize i, u64 bytes, u64 map_bytes = 0) noexcept {
+void refuse(usize i, u64 bytes, u64 map_bytes = 0, bool pressure = true) noexcept {
   if (i == kRefusedBudget)
     g_budget_bins[map_bin(map_bytes)].fetch_add(1, std::memory_order_relaxed);
   else
     add(i, 1);
   // All refusal writers hold the title lock. The pressure reader only
   // samples this monotonic total, so it needs no locked read-modify-write.
+  if (pressure) g_pressure_total.store(g_pressure_total.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   g_refused_total.store(g_refused_total.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   add(i == kRefusedBudget ? kRefusedBudgetBytes : kRefusedRoomBytes, bytes);
 }
@@ -1063,7 +1066,7 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
       reason.fetch_add(1, std::memory_order_relaxed);
     }
     t.starve();
-    refuse(kRefusedBudget, total, total);
+    refuse(kRefusedBudget, total, total, blocks_prefetch(true, total, g_max_map, ceiling > budget));
     refused = detail::RefusalKind{};
     return false;
   }
@@ -1195,10 +1198,18 @@ std::optional<std::array<u64, 3>> pressure_sample() {
   return std::array<u64, 3>{g_refused_total.load(std::memory_order_relaxed), used, budget};
 }
 
+void band_sample(bool eligible, bool advanced, bool wider, u32 band) noexcept {
+  g_band_samples.fetch_add(1, std::memory_order_relaxed);
+  if (eligible) g_band_ready.fetch_add(1, std::memory_order_relaxed);
+  if (advanced && band < g_advanced.size()) g_advanced[band].fetch_add(1, std::memory_order_relaxed);
+  if (wider) g_wider.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool prefetch_ready() noexcept { return g_prefetch.load(std::memory_order_relaxed); }
 
 void present_probe(u64 compiling, u64 draws) {
   static const bool ahead = requested("LARP_MIP_PREFETCH");
+  static const bool filter = requested("LARP_MIP_FILTER_SIZE");
   static const bool trace = requested("LARP_STREAM_HITCH");
   if (!ahead && !trace) return;
   // Called once by the presentation meter. Never take the allocator lock.
@@ -1213,12 +1224,14 @@ void present_probe(u64 compiling, u64 draws) {
   const u64 allowance = ceiling > budget ? std::min(available_burst(), ceiling - budget) : 0;
   struct Previous {
     SteadyClock::time_point at;
-    u64 refused, used, draws, compiling;
+    u64 refused, pressure, used, draws, compiling;
     u32 quiet;
   };
-  thread_local Previous prev{now, total, used, draws, compiling, 0};
+  const auto pressure = g_pressure_total.load(std::memory_order_relaxed);
+  thread_local Previous prev{now, total, pressure, used, draws, compiling, 0};
   const u64 delta = total >= prev.refused ? total - prev.refused : 0;
-  const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, delta);
+  const u64 blocked = pressure >= prev.pressure ? pressure - prev.pressure : 0;
+  const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, filter ? blocked : delta);
   const bool ready = ahead && quiet == 8;
   const bool was_ready = prefetch_ready();
   g_prefetch.store(ready, std::memory_order_relaxed);
@@ -1227,10 +1240,10 @@ void present_probe(u64 compiling, u64 draws) {
   if (trace && elapsed >= 120.0)
     log_text(Level::Info, kModule,
              std::format("stream hitch: ms={:.2f} refused={} used_before_kib={} used_kib={} budget_kib={} "
-                         "allowance_kib={} compiling_before={} compiling={} draws={} prefetch_before={}",
+                         "allowance_kib={} compiling_before={} compiling={} draws={} prefetch_before={} pressure_refusals={}",
                          elapsed, delta, prev.used >> 10, used >> 10, budget >> 10, allowance >> 10,
-                         prev.compiling, compiling, draws >= prev.draws ? draws - prev.draws : 0, was_ready));
-  prev = {now, total, used, draws, compiling, quiet};
+                         prev.compiling, compiling, draws >= prev.draws ? draws - prev.draws : 0, was_ready, blocked));
+  prev = {now, total, pressure, used, draws, compiling, quiet};
 }
 
 void line(f64 frames) {
@@ -1242,9 +1255,14 @@ void line(f64 frames) {
   const auto mb = [](u64 b) { return static_cast<f64>(b) / static_cast<f64>(1 << 20); };
   const Refused refused{n[kRefusedBudget], n[kRefusedBudgetBytes], n[kRefusedRoom], n[kRefusedRoomBytes]};
   if (submit_profile::enabled() && frames > 0) {
-    if (requested("LARP_MIP_PREFETCH"))
+    if (requested("LARP_MIP_PREFETCH")) {
+      log_text(Level::Info, kModule,
+               std::format("mip bands: samples={} eligible={} to1={} to2={} to3={} wider={}",
+                           g_band_samples.exchange(0), g_band_ready.exchange(0), g_advanced[1].exchange(0),
+                           g_advanced[2].exchange(0), g_advanced[3].exchange(0), g_wider.exchange(0)));
       log_text(Level::Info, kModule, std::format("mip prefetch: ready_frames={} frames={:.0f}",
                g_ready_frames.exchange(0, std::memory_order_relaxed), frames));
+    }
     const auto parks = g_parks.exchange(0, std::memory_order_relaxed);
     const auto wakes = g_park_wakes.exchange(0, std::memory_order_relaxed);
     const auto ns = g_park_ns.exchange(0, std::memory_order_relaxed);

@@ -25,6 +25,12 @@ void use_hooks(bool on) {
 void sleep_stub(u32 ms) { g_slept_ms += ms; }
 }  // namespace
 
+TEST(gpu_framewaits_submit_gaps) {
+  CHECK(fw::detail::submit_gap_us(0, 1000000000) == 0);
+  CHECK(fw::detail::submit_gap_us(3000, 2000) == 0);
+  CHECK(fw::detail::submit_gap_us(2000, 120002999) == 120000);
+}
+
 TEST(gpu_framewaits_concurrent_recording_keeps_counts_after_thread_exit) {
   use_hooks(true);
   std::vector<std::thread> threads;

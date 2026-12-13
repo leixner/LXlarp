@@ -106,6 +106,10 @@ void set_framewaits_hooks(const FramewaitsHooks& hooks) noexcept;
 void install() noexcept;
 
 namespace detail {
+// Submit threads can overlap. Clamp samples that arrived out of order.
+constexpr u64 submit_gap_us(u64 before, u64 at) noexcept {
+  return before && at > before ? (at - before) / 1000 : 0;
+}
 
 // A place's sums: the calls, the nanoseconds asleep, the nanoseconds between
 // the calls of a loop, the longest time asked for in ms.

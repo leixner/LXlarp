@@ -138,6 +138,36 @@ void fetch_max(std::atomic<u64>& at, u64 v) {
   }
 }
 
+// Timing only. Samples belong to the interval in which the operation
+// completed. A gap between submit starts can include time inside a call.
+bool hitch_trace() {
+  static const bool enabled = [] {
+    char value[2]{};
+    return GetEnvironmentVariableA("LARP_STREAM_HITCH", value, 2) == 1 && value[0] == '1';
+  }();
+  return enabled;
+}
+std::atomic<u64> g_submit_at{0}, g_gap_us{0}, g_fence_us{0}, g_sleep_us{0};
+std::array<std::atomic<u64>, kCalls> g_call_us{};
+
+void present_interval(u64 before, u64 at) {
+  const u64 last = g_submit_at.exchange(at, kRelaxed);
+  const u64 tail = detail::submit_gap_us(last, at);
+  const u64 gap = std::max(tail, g_gap_us.exchange(0, kRelaxed));
+  const u64 fence = g_fence_us.exchange(0, kRelaxed);
+  const u64 sleep = g_sleep_us.exchange(0, kRelaxed);
+  std::array<u64, kCalls> calls{};
+  for (usize i = 0; i < kCalls; ++i) calls[i] = g_call_us[i].exchange(0, kRelaxed);
+  const auto duration = detail::submit_gap_us(before, at);
+  if (duration < 120000) return;
+  const auto peak = [&](Call call) { return calls[static_cast<usize>(call)]; };
+  log_text(Level::Info, kModule,
+           std::format("submit hitch: interval_us={} max_gap_us={} tail_us={} execute_us={} present_us={} "
+                       "signal_us={} wait_us={} event_us={} slept_us={} fence_us={}",
+                       duration, gap, tail, peak(Call::Execute), peak(Call::Present), peak(Call::Signal),
+                       peak(Call::Wait), std::max(peak(Call::EventPoll), peak(Call::EventWait)), sleep, fence));
+}
+
 struct Pending {
   uptr fence;
   u64 value;
@@ -224,6 +254,11 @@ void happened_draw() { happened(Then::Draw); }
 void happened(Then what) {
   if (!times()) return;
   const u64 at = now();
+  if (what == Then::Execute && hitch_trace()) {
+    const u64 last = g_submit_at.load(kRelaxed);
+    fetch_max(g_submit_at, at);
+    fetch_max(g_gap_us, detail::submit_gap_us(last, at));
+  }
   const u64 present = g_present_at.load(kRelaxed);
   const u64 ms = (at > present ? at - present : 0) / 1'000'000;
   timeline().rows[static_cast<usize>(what)][static_cast<usize>(std::min<u64>(ms, kSubmitSlices - 1))].fetch_add(1, kRelaxed);
@@ -232,9 +267,12 @@ void happened(Then what) {
 bool begin(Call what) {
   if (!times() || std::exchange(t_inside, true)) return false;
   switch (what) {
-    case Call::Present:
-      g_present_at.store(now(), kRelaxed);
+    case Call::Present: {
+      const auto at = now();
+      const auto before = g_present_at.exchange(at, kRelaxed);
+      if (hitch_trace()) present_interval(before, at);
       break;
+    }
     case Call::Execute:
       happened(Then::Execute);
       break;
@@ -252,10 +290,12 @@ void end(Call what) {
   sum[0].fetch_add(1, kRelaxed);
   sum[1].fetch_add(us, kRelaxed);
   fetch_max(sum[2], us);
+  if (hitch_trace()) fetch_max(g_call_us[static_cast<usize>(what)], us);
 }
 
 void slept(u64 us) {
   if (us > 0 && times()) {
+    if (hitch_trace()) fetch_max(g_sleep_us, us);
     g_slept[0].fetch_add(1, kRelaxed);
     g_slept[1].fetch_add(us, kRelaxed);
   }
@@ -276,6 +316,7 @@ void reached(uptr fence, u64 value) {
   std::erase_if(f.pending, [&](const Pending& p) {
     if (p.fence != fence || p.value > value) return false;
     const u64 us = micros(Clock::now() - p.since);
+    if (hitch_trace()) fetch_max(g_fence_us, us);
     auto at = std::ranges::find_if(f.sums, [&](const auto& s) { return s.first == fence; });
     if (at == f.sums.end()) {
       f.sums.emplace_back(fence, std::array<u64, 3>{});

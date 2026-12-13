@@ -288,6 +288,22 @@ inline constexpr usize kUnknown = 0, kStale = 1, kOtherDesc = 2, kOutside = 3, k
 // those it meets or touches: the bytes it adds to those covered, and whether
 // it meets bytes already landed.
 [[nodiscard]] std::pair<usize, bool> cover(std::map<usize, usize>& landed, usize from, usize to);
+// Track actual changes on one handle. Equal targets must not reset its clock.
+struct MipHistory {
+  u64 changed_at = 0;
+  int direction = 0;
+  enum class Step { None, Turn, Rapid };
+  constexpr Step observe(u32 before, u32 after, u64 frame) noexcept {
+    if (before == after) return Step::None;
+    const int next = after < before ? -1 : 1;
+    const bool turn = direction == -next && frame >= changed_at;
+    const bool rapid = turn && frame - changed_at <= 8;
+    direction = next;
+    changed_at = frame;
+    return rapid ? Step::Rapid : turn ? Step::Turn : Step::None;
+  }
+};
+
 // Give a once-reused small mip one turn over a cold, no-smaller entry.
 // The existing eviction path still enforces the byte limit and pressure trims.
 constexpr bool retain_mip(u32 first, u32 hits, u64 bytes, u32 next_hits, u64 next_bytes) noexcept {

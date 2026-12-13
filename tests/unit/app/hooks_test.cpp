@@ -164,6 +164,17 @@ TEST(hooks_physical_chunks) {
   CHECK(hooks::physical_chunks(map).empty());
 }
 
+TEST(hooks_stream_band_wider_respects_drop_and_gate) {
+  const float t[] = {4, 16, 64, 65};
+  CHECK(hooks::stream_band_of(5.2F, t, 3, 1, 0, true, true, true) == 3);
+  CHECK(hooks::stream_band_of(5.3F, t, 3, 1, 0, true, true, true) == 2);
+  CHECK(hooks::stream_band_of(77, t, 3, 1, 0, true, true, true) == 1);
+  CHECK(hooks::stream_band_of(78, t, 3, 1, 0, true, true, true) == 0);
+  CHECK(hooks::stream_band_of(77, t, 4, 1, 0, true, true, true) == 0);
+  CHECK(hooks::stream_band_of(5.2F, t, 3, 1, 0, true, false, true) == 2);
+  CHECK(hooks::stream_band_of(5.2F, t, 3, 1, 1, true, true, true) == 1);
+}
+
 TEST(hooks_stream_band_prefetch) {
   const float t[] = {4, 16, 64, 65};
   CHECK(hooks::stream_band_of(4.9F, t, 3, 1, 0, true, true) == 3);
