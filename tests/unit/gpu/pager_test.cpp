@@ -456,15 +456,34 @@ TEST(gpu_pager_a_small_reserve_past_a_lowered_budget_is_for_small_hand_outs_only
 }
 
 TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
+  const auto saved = gpu::cardmem::cardmem_hooks();
+  gpu::cardmem::CardmemHooks card;
+  card.host_initialized = [] { return true; };
+  card.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {u64{6} << 30, u64{4} << 30, 0, 0};
+    return true;
+  };
+  gpu::cardmem::set_cardmem_hooks(card);
+  gpu::cardmem::detail::reset();
   for (const bool reuse : {false, true}) {
-    pd::set_stream_options_for_tests(reuse, false);
-    Arena a(8, kPage);
-    pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+    Arena a(8, 0);
     REQUIRE(a.base != 0);
+    pd::reset();
+    pg::PagerHooks hooks;
+    hooks.host_adapter_memory = [] { return u64{8} << 30; };
+    pg::set_pager_hooks(hooks);
+    pd::set_stream_options_for_tests(reuse, false);
+    g_title.budget = 3000 * kMib;
+    pg::install(where(), in_flight, std::nullopt);
+    pg::open(a.base, a.len);
+    pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+    CHECK(g_title.budget == 2400 * kMib);
+    const u64 initial = g_title.budget - kPage;
+    g_title.used = initial;
     Map first(1, 0, {4096}), rest(1, 0, {15 * 4096}), other(0, 1, {4096});
     REQUIRE(pg::alloc_map(first.bytes));
     CHECK(pg::alloc_map(rest.bytes) == reuse);
-    CHECK(g_title.used == kPage && pd::committed_bytes() == kPage);
+    CHECK(g_title.used == g_title.budget && pd::committed_bytes() == kPage);
     if (reuse) {
       CHECK(rest.base() == first.base() + 4096 && rest.at(0) == rest.base());
       CHECK(g_title.starved == 0);
@@ -472,13 +491,31 @@ TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
     }
     const auto before = pg::pressure_sample();
     CHECK(!pg::alloc_map(other.bytes));
-    CHECK(g_title.starved == 1 && g_title.used == kPage);
+    CHECK(g_title.starved == 1 && g_title.used == g_title.budget);
     const auto after = pg::pressure_sample();
     CHECK(before && after && (*after)[0] == (*before)[0] + 1);
     pg::free_map(first.bytes);
     REQUIRE(pg::alloc_map(other.bytes));
     pg::free_map(other.bytes);
-    CHECK(g_title.used == 0 && pd::breaches() == 0);
+    CHECK(g_title.used == initial && pd::breaches() == 0);
+  }
+  gpu::cardmem::set_cardmem_hooks(saved);
+  gpu::cardmem::detail::reset();
+}
+
+TEST(gpu_pager_stream_experiments_leave_native_and_manual_budgets_alone) {
+  for (const bool manual : {false, true}) {
+    pd::set_stream_options_for_tests(true, true);
+    pd::set_small_reserve_for_tests(false);
+    Arena a(8, manual ? 4 * kPage : kPage, manual ? std::optional<u64>{kPage} : std::nullopt);
+    pd::set_small_reserve_for_tests(std::nullopt);
+    pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+    REQUIRE(a.base != 0);
+    Map first(1, 0, {4096}), second(1, 0, {4096});
+    REQUIRE(pg::alloc_map(first.bytes));
+    CHECK(!pg::alloc_map(second.bytes));
+    CHECK(g_title.used == kPage && g_title.starved == 1);
+    pg::free_map(first.bytes);
   }
 }
 

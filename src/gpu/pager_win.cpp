@@ -539,7 +539,7 @@ std::optional<State> g_state;
 // multiple of 64 KiB, as the title counts its use. Only lower: one at or
 // above the title's leaves the title's.
 void lower_budget() {
-  g_reuse_slots = g_test_reuse.value_or(requested("LARP_STREAM_REUSE_SLOTS"));
+  g_reuse_slots = false;
   g_burst_ceiling = 0;
   const u64 launch = g_asked.load(std::memory_order_relaxed) & ~u64{0xFFFF};
   const u8 from = launch != 0 ? kBudgetAsked : kBudgetAuto;
@@ -577,8 +577,10 @@ void lower_budget() {
   g_budget_from.store(from, std::memory_order_relaxed);
   const u64 reserve_ceiling = small_reserve_on() ? small_reserve_native_ceiling(from, own, process) : 0;
   g_native_budget.store(reserve_ceiling, std::memory_order_relaxed);
-  const bool automatic = from == kBudgetAuto && process && g_test_burst.value_or(requested("LARP_STREAM_BURST"));
-  const u64 ceiling = automatic ? burst_ceiling(asked, own) : 0;
+  // Keep the title's original and explicitly requested policies intact.
+  g_reuse_slots = from == kBudgetAuto && g_test_reuse.value_or(requested("LARP_STREAM_REUSE_SLOTS"));
+  const bool burst = from == kBudgetAuto && process && g_test_burst.value_or(requested("LARP_STREAM_BURST"));
+  const u64 ceiling = burst ? burst_ceiling(asked, own) : 0;
   g_burst_ceiling.store(ceiling, std::memory_order_relaxed);
   if (ceiling || g_reuse_slots)
     log_text(Level::Info, kModule,
