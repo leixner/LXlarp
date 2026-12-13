@@ -329,7 +329,9 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   if (lists_pool.capacity() < 2 * runs.size()) lists_pool.reserve(2 * runs.size());
   std::vector<ID3D12CommandList*>& lists = lists_pool;
   const bool route = queue == queues::kCompute && host.async;
-  std::vector<ID3D12CommandList*> mirrors;
+  thread_local std::vector<ID3D12CommandList*> mirrors_pool;
+  mirrors_pool.clear();
+  std::vector<ID3D12CommandList*>& mirrors = mirrors_pool;
   // The references sync_list gave, held until the lists are on the queue.
   std::vector<Held<ID3D12CommandList>> syncs;
   // The submitting thread's Batch, its capacity reused across submissions.
@@ -397,9 +399,13 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   }
   list::PreludeNotes noted;
   // Where groups of `lists` end (send_groups), and per run the group its list is in.
-  std::vector<usize> ends;
-  std::vector<usize> groups_of;
-  groups_of.reserve(runs.size());
+  thread_local std::vector<usize> ends_pool;
+  thread_local std::vector<usize> groups_of_pool;
+  ends_pool.clear();
+  groups_of_pool.clear();
+  if (groups_of_pool.capacity() < runs.size()) groups_of_pool.reserve(runs.size());
+  std::vector<usize>& ends = ends_pool;
+  std::vector<usize>& groups_of = groups_of_pool;
   const bool any_waits = std::any_of(late_plan().planned.begin(), late_plan().planned.end(),
                                      [](const auto& p) { return p.second.kind == Planned::Kind::Wait; });
   for (usize i = 0; i < runs.size(); ++i) {

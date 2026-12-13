@@ -246,7 +246,8 @@ void view_slot_returning(u64 handle) {
   const auto slot = shader_slot(handle);
   if (!slot) return;
   const host::HostHeap* const host = host_made(*slot);
-  if (host != nullptr && side().keeps != nullptr && side().keeps(host, slot->index)) mirror_now(handle);
+  if (host != nullptr && side().keeps != nullptr && side().keeps(host, slot->index) && side().mirror_by != nullptr)
+    side().mirror_by(host, slot->index, handle, host::By::Drain);
 }
 
 void remake(u64 handle, host::By by) {
@@ -529,15 +530,18 @@ struct Tables {
   // index the heap directly, so a slot is not always made again by the draw
   // that reads it.
   std::mutex waiting_mu;
-  std::map<usize, std::vector<u64>> waiting;
+  std::unordered_map<usize, std::vector<u64>> waiting;
+  std::atomic<usize> waiting_count{0};
   // Textures given their host copy since make_waiting last ran.
   std::mutex made_late_mu;
   std::vector<usize> made_late;
+  std::atomic<bool> has_made_late{false};
   // Textures the title fills and has stated written whose view a slot made
   // inside a submission's drain was found to hold, with no host copy: the
   // next submission makes their copies.
   std::mutex stated_late_mu;
   std::vector<usize> stated_late;
+  std::atomic<bool> has_stated_late{false};
   // Table entries whose view a release ended (forget): the last kEndedLog of
   // them as (count after it, entry).
   std::mutex ended_mu;
@@ -875,10 +879,12 @@ void stated_late(usize resource) {
   Tables& t = tables();
   std::lock_guard lock(t.stated_late_mu);
   t.stated_late.push_back(resource);
+  t.has_stated_late.store(true, std::memory_order_release);
 }
 
 bool waits(usize resource) {
   Tables& t = tables();
+  if (t.waiting_count.load(std::memory_order_acquire) == 0) return false;
   std::lock_guard lock(t.waiting_mu);
   const auto found = t.waiting.find(resource);
   return found != t.waiting.end() && !found->second.empty();
@@ -886,8 +892,10 @@ bool waits(usize resource) {
 
 void texture_made(usize resource) {
   Tables& t = tables();
+  if (t.waiting_count.load(std::memory_order_acquire) == 0) return;
   std::lock_guard lock(t.made_late_mu);
   t.made_late.push_back(resource);
+  t.has_made_late.store(true, std::memory_order_release);
 }
 
 void wait_for(usize resource, u64 handle) {
@@ -900,6 +908,7 @@ void wait_for(usize resource, u64 handle) {
     std::lock_guard lock(t.waiting_mu);
     std::vector<u64>& slots = t.waiting[resource];
     if (std::ranges::find(slots, handle) == slots.end()) slots.push_back(handle);
+    t.waiting_count.store(t.waiting.size(), std::memory_order_release);
     many = slots.size() > kMost;
   }
   if (many) {
@@ -916,26 +925,35 @@ void make_waiting() {
   Tables& t = tables();
   // The copies a drain left to this submission (stated_late), first: each
   // making notes its texture made, for the slots below.
-  std::vector<usize> stated;
-  {
-    std::lock_guard lock(t.stated_late_mu);
-    stated.swap(t.stated_late);
+  if (t.has_stated_late.load(std::memory_order_acquire)) {
+    std::vector<usize> stated;
+    {
+      std::lock_guard lock(t.stated_late_mu);
+      stated.swap(t.stated_late);
+      t.has_stated_late.store(false, std::memory_order_release);
+    }
+    for (const usize resource : stated) (void)resource::host_copy_stated(object_of(resource));
   }
-  for (const usize resource : stated) (void)resource::host_copy_stated(object_of(resource));
+  if (!t.has_made_late.load(std::memory_order_acquire)) return;
   std::vector<usize> made;
   {
     std::lock_guard lock(t.made_late_mu);
     made.swap(t.made_late);
+    t.has_made_late.store(false, std::memory_order_release);
   }
-  for (const usize resource : made) {
-    std::vector<u64> handles;
-    {
-      std::lock_guard lock(t.waiting_mu);
+  if (made.empty() || t.waiting_count.load(std::memory_order_acquire) == 0) return;
+  std::vector<std::pair<usize, std::vector<u64>>> batch;
+  {
+    std::lock_guard lock(t.waiting_mu);
+    for (const usize resource : made) {
       if (const auto found = t.waiting.find(resource); found != t.waiting.end()) {
-        handles = std::move(found->second);
+        batch.emplace_back(resource, std::move(found->second));
         t.waiting.erase(found);
       }
     }
+    t.waiting_count.store(t.waiting.size(), std::memory_order_release);
+  }
+  for (const auto& [resource, handles] : batch) {
     for (const u64 handle : handles) {
       // Only if the slot still holds a view of that texture: the title may
       // have written it since (and a view of another texture without a host
@@ -976,6 +994,7 @@ void forget(usize resource) {
   {
     std::lock_guard lock(t.waiting_mu);
     t.waiting.erase(resource);
+    t.waiting_count.store(t.waiting.size(), std::memory_order_release);
   }
   std::lock_guard lock(t.views_mu);
   Views& views = t.views;
@@ -1255,14 +1274,17 @@ void reset() noexcept {
   {
     std::lock_guard lock(t.waiting_mu);
     t.waiting.clear();
+    t.waiting_count.store(0, std::memory_order_release);
   }
   {
     std::lock_guard lock(t.made_late_mu);
     t.made_late.clear();
+    t.has_made_late.store(false, std::memory_order_release);
   }
   {
     std::lock_guard lock(t.stated_late_mu);
     t.stated_late.clear();
+    t.has_stated_late.store(false, std::memory_order_release);
   }
   std::lock_guard lock(t.ended_mu);
   t.ended.clear();

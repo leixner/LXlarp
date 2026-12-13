@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -17,8 +18,8 @@ namespace larp::gpu::submit_ahead {
 [[nodiscard]] u64 take_count() noexcept;
 [[nodiscard]] u64 take_signal_count() noexcept;
 void drain() noexcept;
-void push(std::function<void()> work);
-[[nodiscard]] bool try_push_signal(std::function<void()> work);
+void push(std::move_only_function<void()> work);
+[[nodiscard]] bool try_push_signal(std::move_only_function<void()> work);
 
 namespace detail {
 
@@ -41,8 +42,8 @@ class Line {
   Line& operator=(const Line&) = delete;
   ~Line();
   [[nodiscard]] bool busy();
-  void push(std::function<void()> work);
-  [[nodiscard]] bool try_push(std::function<void()> work);
+  void push(std::move_only_function<void()> work);
+  [[nodiscard]] bool try_push(std::move_only_function<void()> work);
   void drain();
 
  private:
@@ -50,8 +51,10 @@ class Line {
   const usize capacity_;
   std::mutex mutex_;
   std::condition_variable given_, ran_;
-  std::deque<std::function<void()>> queue_;
+  std::deque<std::move_only_function<void()>> queue_;
   u64 pushed_ = 0, done_ = 0;
+  std::atomic<u64> pushed_atomic_{0}, done_atomic_{0};
+  u32 push_waiters_ = 0, drain_waiters_ = 0;
   bool stopping_ = false;
   std::thread worker_;
 };

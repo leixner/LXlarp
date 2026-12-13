@@ -336,11 +336,11 @@ void submit_cut(This self, std::span<const This> lists) {
       submit_ahead::detail::eligible(that.kind, holds_nothing, h.list_cut && first == lists.size(),
                                      h.list_detach != nullptr, h.host_execute_late != nullptr) &&
       submit_ahead::ready()) {
-    auto work = std::make_shared<Taken>(h.list_detach(lists));
+    Taken work = h.list_detach(lists);
     if (h.dlssfg_submitted) h.dlssfg_submitted(lists);
-    if (work->lists()) {
-      submit_ahead::push([work = std::move(work), run = h.host_execute_late, kind = that.kind] {
-        run(std::move(*work), kind, {});
+    if (work.lists()) {
+      submit_ahead::push([work = std::move(work), run = h.host_execute_late, kind = that.kind]() mutable {
+        run(std::move(work), kind, {});
         release_held(false, Releaser::Queue);
       });
     } else {
@@ -551,24 +551,28 @@ void apply_pix_marker(This self, pix::DecodedMarker marker) {
 
 // The caller passes `data` readable for `size` bytes (or null and 0).
 void set_marker(This self, u32 metadata, const void* data, u32 size) {
+  if (!pix::enabled()) return;
   submit_ahead::drain();
   if (auto decoded = pix::decode_marker_ptr(pix::EventKind::SetMarker, metadata, data, size))
     apply_pix_marker(self, std::move(*decoded));
 }
 
 void begin_event(This self, u32 metadata, const void* data, u32 size) {
+  if (!pix::enabled()) return;
   submit_ahead::drain();
   if (auto decoded = pix::decode_marker_ptr(pix::EventKind::BeginEvent, metadata, data, size))
     apply_pix_marker(self, std::move(*decoded));
 }
 
 void end_event(This self) {
+  if (!pix::enabled()) return;
   submit_ahead::drain();
-  if (pix::enabled()) apply_pix_marker(self, pix::DecodedMarker::end_event());
+  apply_pix_marker(self, pix::DecodedMarker::end_event());
 }
 
 // The console's InsertGpuMarker(opcode, data, size), in newer queues.
 void insert_gpu_marker(This self, u8 opcode, const void* data, u32 size) {
+  if (!pix::enabled()) return;
   submit_ahead::drain();
   if (auto decoded = pix::decode_gpu_marker_ptr(opcode, data, size)) apply_pix_marker(self, std::move(*decoded));
 }

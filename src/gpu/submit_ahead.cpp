@@ -63,12 +63,12 @@ void drain() noexcept {
   if (detail::Line* const current = g_line.load(std::memory_order_acquire)) current->drain();
 }
 
-void push(std::function<void()> work) {
+void push(std::move_only_function<void()> work) {
   g_line.load(std::memory_order_acquire)->push(std::move(work));
   g_count.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool try_push_signal(std::function<void()> work) {
+bool try_push_signal(std::move_only_function<void()> work) {
   detail::Line* const line = g_line.load(std::memory_order_acquire);
   if (line == nullptr || !line->try_push(std::move(work))) return false;
   g_signal_count.fetch_add(1, std::memory_order_relaxed);
@@ -91,20 +91,26 @@ Line::~Line() {
   if (worker_.joinable()) worker_.join();
 }
 
-void Line::push(std::function<void()> work) {
+void Line::push(std::move_only_function<void()> work) {
   std::unique_lock lock(mutex_);
-  while (queue_.size() >= capacity_) ran_.wait(lock);
+  if (queue_.size() >= capacity_) {
+    ++push_waiters_;
+    while (queue_.size() >= capacity_) ran_.wait(lock);
+    --push_waiters_;
+  }
   queue_.push_back(std::move(work));
   ++pushed_;
+  pushed_atomic_.store(pushed_, std::memory_order_release);
   lock.unlock();
   given_.notify_one();
 }
 
-bool Line::try_push(std::function<void()> work) {
+bool Line::try_push(std::move_only_function<void()> work) {
   std::unique_lock lock(mutex_);
   if (queue_.size() >= capacity_) return false;
   queue_.push_back(std::move(work));
   ++pushed_;
+  pushed_atomic_.store(pushed_, std::memory_order_release);
   lock.unlock();
   given_.notify_one();
   return true;
@@ -112,17 +118,20 @@ bool Line::try_push(std::function<void()> work) {
 
 void Line::drain() {
   if (worker_.joinable() && worker_.get_id() == std::this_thread::get_id()) return;
+  const u64 target_fast = pushed_atomic_.load(std::memory_order_acquire);
+  if (done_atomic_.load(std::memory_order_acquire) >= target_fast) [[likely]] return;
   std::unique_lock lock(mutex_);
   // Snapshot the last published ticket, even if its item is already in flight.
   const u64 target = pushed_;
   if (done_ >= target) return;
   const record_samples::Scope timing(record_samples::Phase::Drain);
+  ++drain_waiters_;
   ran_.wait(lock, [&] { return done_ >= target; });
+  --drain_waiters_;
 }
 
 bool Line::busy() {
-  std::lock_guard lock(mutex_);
-  return done_ < pushed_;
+  return done_atomic_.load(std::memory_order_acquire) < pushed_atomic_.load(std::memory_order_acquire);
 }
 
 void Line::run() {
@@ -130,15 +139,17 @@ void Line::run() {
   if (hooks.host_frame_thread != nullptr) hooks.host_frame_thread();
   (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   for (;;) {
-    std::function<void()> work;
+    std::move_only_function<void()> work;
+    bool wake_push = false;
     {
       std::unique_lock lock(mutex_);
       given_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
       if (stopping_ && queue_.empty()) return;
       work = std::move(queue_.front());
       queue_.pop_front();
-      ran_.notify_all();
+      wake_push = push_waiters_ > 0;
     }
+    if (wake_push) ran_.notify_all();
     try {
       work();
     } catch (...) {
@@ -147,11 +158,14 @@ void Line::run() {
       std::terminate();
     }
     work = {};  // Drop retained fences and lists before publishing completion.
+    bool wake_drain = false;
     {
       std::lock_guard lock(mutex_);
       ++done_;
+      done_atomic_.store(done_, std::memory_order_release);
+      wake_drain = drain_waiters_ > 0;
     }
-    ran_.notify_all();
+    if (wake_drain) ran_.notify_all();
   }
 }
 

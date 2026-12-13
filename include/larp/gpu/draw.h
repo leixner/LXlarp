@@ -389,6 +389,10 @@ struct DrawHooks {
 };
 void set_draw_hooks(const DrawHooks& hooks) noexcept;
 [[nodiscard]] const DrawHooks& draw_hooks() noexcept;
+void register_direct_host_list_hooks(const DrawHooks& hooks) noexcept;
+[[nodiscard]] bool direct_host_list_hooks() noexcept;
+void register_direct_tablefill_add(void (*fn)(u32, u64)) noexcept;
+[[nodiscard]] bool direct_tablefill_add() noexcept;
 // The commands as D3D12 calls, bufobj's count; the rest left as it is.
 void install_defaults() noexcept;
 // draw.rs in the tables of the modules that ask it (draw_install.cpp):
@@ -1036,6 +1040,8 @@ struct State {
   // The block's bytes in the list's upload memory at `address`: (buffer,
   // offset, host address, bytes left).
   [[nodiscard]] std::optional<std::tuple<HostRef, u64, u64, u64>> upload_view(const HostList* list, u64 address);
+  // Same, returning only the host GPU virtual address without copying HostRef.
+  [[nodiscard]] std::optional<u64> upload_view_gpu(const HostList* list, u64 address);
   void reset(usize pipeline_now);
   // What dropping it and taking a new State did, keeping the containers'
   // room: each field in the order of its declaration.

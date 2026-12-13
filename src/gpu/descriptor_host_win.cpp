@@ -363,11 +363,21 @@ bool typeless(u32 f) noexcept { return formats::family(f) == f && formats::famil
 
 // Whether the host supports typed unordered access views in `format`.
 bool typed_store(u32 format) {
+  static std::array<std::atomic<u8>, 256> fast{};
+  if (format < fast.size()) {
+    const u8 cached = fast[format].load(std::memory_order_relaxed);
+    if (cached != 0) return cached == 2;
+  }
   static std::mutex mu;
   static std::vector<std::pair<u32, bool>> known;
   std::lock_guard lock(mu);
-  for (const auto& [f, ok] : known)
-    if (f == format) return ok;
+  if (format < fast.size()) {
+    const u8 cached = fast[format].load(std::memory_order_relaxed);
+    if (cached != 0) return cached == 2;
+  } else {
+    for (const auto& [f, ok] : known)
+      if (f == format) return ok;
+  }
   D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
   support.Format = static_cast<DXGI_FORMAT>(format);
   ID3D12Device* const dev = device();
@@ -375,7 +385,11 @@ bool typed_store(u32 format) {
   const bool ok = dev != nullptr &&
                   SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof support)) &&
                   (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
-  known.emplace_back(format, ok);
+  if (format < fast.size()) {
+    fast[format].store(ok ? 2 : 1, std::memory_order_relaxed);
+  } else {
+    known.emplace_back(format, ok);
+  }
   return ok;
 }
 
@@ -754,16 +768,14 @@ void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept {
   *static_cast<volatile u32*>(shifts->card_ + index) = shift;
 }
 
-std::optional<u32> view_stride(const View& v) {
-  const auto e = view_elements(v);
+std::optional<u32> view_stride_of(const std::optional<Elements>& e) noexcept {
   if (!e) return std::nullopt;
   if (e->stride > 0) return e->stride;
   if (e->raw) return 1;
   return static_cast<u32>(element_bytes(e->format));
 }
 
-u32 view_kind(const View& v) {
-  const auto e = view_elements(v);
+u32 view_kind_of(const std::optional<Elements>& e) noexcept {
   if (!e || e->stride != 0 || e->raw) return 0;
   switch (e->format) {
     // R32G32B32A32, R32G32B32, R16G16B16A16, R32G32, R10G10B10A2, R8G8B8A8,
@@ -775,6 +787,9 @@ u32 view_kind(const View& v) {
     default: return 0;
   }
 }
+
+std::optional<u32> view_stride(const View& v) { return view_stride_of(view_elements(v)); }
+u32 view_kind(const View& v) { return view_kind_of(view_elements(v)); }
 
 std::optional<Channels> channels(u32 format) noexcept {
   const u32 f = formats::pc_format(format);
@@ -1075,14 +1090,15 @@ std::optional<std::pair<u64, u64>> buffer_range(const View& v) {
   return std::pair<u64, u64>(base + desc.Buffer.FirstElement * element, u64{desc.Buffer.NumElements} * element);
 }
 
-std::optional<std::pair<u64, u64>> buffer_extent(const View& v) {
+std::optional<std::pair<u64, u64>> buffer_extent_with(const View& v,
+                                                      const std::optional<std::pair<u64, u64>>& precomputed_range) {
   const auto saturating_add = [](u64 a, u64 b) { return a > std::numeric_limits<u64>::max() - b ? ~u64{0} : a + b; };
   if (const auto* const p = std::get_if<Placed>(&v)) {
     if (p->resource[0] != kBuffer) return std::nullopt;
     // The resource description's width, cut to the buffer it pads (shadow::view_extent).
     const u64 base = address_of(p->desc);
     const u64 width = u64{p->resource[4]} | u64{p->resource[5]} << 32;
-    const auto read = buffer_range(v);
+    const auto read = precomputed_range ? precomputed_range : buffer_range(v);
     const u64 read_end = read ? saturating_add(read->first, read->second) : saturating_add(base, width);
     const auto f = hooks().shadow_view_extent;
     return std::pair<u64, u64>(base, f != nullptr ? f(base, width, read_end) : width);
@@ -1099,12 +1115,14 @@ std::optional<std::pair<u64, u64>> buffer_extent(const View& v) {
   return std::pair<u64, u64>(reinterpret_cast<u64>(bytes->first), bytes->second);
 }
 
+std::optional<std::pair<u64, u64>> buffer_extent(const View& v) { return buffer_extent_with(v, std::nullopt); }
+
 std::optional<Watched> buffer_copy_watched(const View& v) {
   const auto saturating_add = [](u64 a, u64 b) { return a > std::numeric_limits<u64>::max() - b ? ~u64{0} : a + b; };
   const auto range = buffer_range(v);
   if (!range || range->second == 0) return std::nullopt;
   const auto [address, len] = *range;
-  const auto extent = buffer_extent(v);
+  const auto extent = buffer_extent_with(v, range);
   const u64 range_end = saturating_add(address, len);
   Watched w;
   w.watch = extent ? std::pair<u64, u64>(std::min(extent->first, address),
@@ -1596,7 +1614,8 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
     }
   }
   char hits[2]{};
-  hh.draw_hits_ = GetEnvironmentVariableA("LARP_DRAW_VIEW_HITS", hits, sizeof hits) == 1 && hits[0] == '1';
+  const DWORD hits_n = GetEnvironmentVariableA("LARP_DRAW_VIEW_HITS", hits, sizeof hits);
+  hh.draw_hits_ = !(hits_n == 1 && hits[0] == '0');
   hh.stripes_ = Stripes(fitted, mode);
   hh.made_locks_.reset(new MadeStripe[hh.stripes_.len()]);
   hh.made_.reset(new std::atomic<u64>[fitted]());
@@ -1876,11 +1895,12 @@ void HostHeap::note_buffer(u32 index, const View* v) const {
       g_object_texture_slots.fetch_add(1, std::memory_order_relaxed);
   }
   const bool opt = opt_view_mirror();
-  const std::optional<u32> stride = v != nullptr ? view_stride(*v) : std::nullopt;
+  const std::optional<Elements> elems = v != nullptr ? view_elements(*v) : std::nullopt;
+  const std::optional<u32> stride = view_stride_of(elems);
   // The stride, and in the bits above kViewStrideBits whether the view is a
   // typed one of an integer format (its d16 accesses move bits); readers of
   // the stride mask them off.
-  const u32 kind = v != nullptr ? view_kind(*v) : 0;
+  const u32 kind = view_kind_of(elems);
   const u32 stride_val = stride.value_or(0) | kind;
   if (strides_data_ != nullptr && index < kSlotStridesCount) {
     const bool write_wc = opt && index < strides_held_count_

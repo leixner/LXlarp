@@ -31,6 +31,12 @@ void say(int level, const std::string& text) {
 
 bool times() { return g_calls.times ? g_calls.times() : cardzones::times(); }
 
+}  // namespace
+
+bool times_active() noexcept { return times(); }
+
+namespace {
+
 // Title data, read in place.
 u8 byte_at(u64 at) { return *reinterpret_cast<const u8*>(static_cast<usize>(at)); }
 u16 u16_at(u64 at) {

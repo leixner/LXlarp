@@ -14,6 +14,7 @@
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/dxgi.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/hud_layout.h"
 #include "larp/gpu/hudless.h"
 #include "larp/gpu/pipeline.h"
@@ -44,6 +45,11 @@ struct DrawReal {
   }
   template <class F>
   void note_program(const HostList* list, F&& what) const {
+    if (direct_host_list_hooks()) [[likely]] {
+      using Fn = std::remove_reference_t<F>;
+      list->note_program([](const void* c) -> std::string { return (*static_cast<const Fn*>(c))(); }, &what);
+      return;
+    }
     if (h.host_list_note_program == nullptr) return;
     using Fn = std::remove_reference_t<F>;
     h.host_list_note_program(list, [](const void* c) -> std::string { return (*static_cast<const Fn*>(c))(); },

@@ -13,6 +13,9 @@
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
+
+#include <bit>
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/shadow_copy.h"
 #include "larp/shader/emit/shader.h"
@@ -130,8 +133,10 @@ std::string State::targets_name() const {
 bool State::input_buffers(const HostList* list, u32 slots, bool indexed) {
   const DrawHooks& h = draw_hooks();
   // Before the finds: a change they do not see moves the count after.
-  const std::pair<u64, u64> refresh_key =
-      h.host_list_refresh_key != nullptr ? h.host_list_refresh_key(list) : std::pair<u64, u64>{};
+  const std::pair<u64, u64> refresh_key = direct_host_list_hooks()
+                                              ? list->refresh_key()
+                                              : (h.host_list_refresh_key != nullptr ? h.host_list_refresh_key(list)
+                                                                                    : std::pair<u64, u64>{});
   const u64 seq_now = descriptor::stage::seq();
   const u64 frame_now = frame::current();
   const InputKey vertex_key{refresh_key, seq_now, frame_now, slots};
@@ -149,11 +154,11 @@ bool State::input_buffers(const HostList* list, u32 slots, bool indexed) {
     // Whether every slot the layout reads got its host copy (one without is
     // asked again by the next draw).
     bool whole = true;
-    std::array<VertexView, 32> views{};
-    usize count = 0;
-    for (usize slot = 0; slot < vertex.size(); ++slot) {
-      if ((slots & (u32{1} << slot)) == 0) continue;
-      count = slot + 1;
+    const usize count = slots != 0 ? static_cast<usize>(32 - std::countl_zero(slots)) : 0;
+    std::array<VertexView, 32> views;
+    if (count > 0) std::memset(views.data(), 0, count * sizeof(VertexView));
+    for (u32 mask = slots; mask != 0; mask &= mask - 1) {
+      const usize slot = static_cast<usize>(std::countr_zero(mask));
       const VertexView v = vertex[slot];
       if (v.address == 0 || v.size == 0) continue;
       const ShadowRef copy = memo.find(v.address, v.size, Asker::Vertex);
@@ -187,7 +192,9 @@ void State::targets_used(const HostList* list) {
   constexpr u32 kRenderTarget = 0x4;
   const DrawHooks& h = draw_hooks();
   const u32 state_now = depth == 0 ? 0 : depth_state;
-  const std::pair<u64, u64> key = h.host_list_uses_key != nullptr ? h.host_list_uses_key(list) : std::pair<u64, u64>{};
+  const std::pair<u64, u64> key =
+      direct_host_list_hooks() ? list->uses_key()
+                               : (h.host_list_uses_key != nullptr ? h.host_list_uses_key(list) : std::pair<u64, u64>{});
   if (targets_noted == std::pair{key, state_now}) return;
   if (h.list_uses != nullptr) {
     for (const usize t : targets) h.list_uses(list, t, kRenderTarget);

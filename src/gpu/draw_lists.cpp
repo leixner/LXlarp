@@ -10,6 +10,8 @@
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw_ready.h"
+#include "larp/gpu/host_list.h"
+#include "larp/gpu/tablefill.h"
 
 namespace larp::gpu::draw {
 
@@ -20,6 +22,14 @@ constexpr const char* kModule = "larp_gpu::draw";
 ListsHooks g_lists;
 
 void add(u32 counter, u64 by) {
+  if (direct_tablefill_add()) [[likely]] {
+    if (counter != static_cast<u32>(tablefill::N::Dropped) && counter != static_cast<u32>(tablefill::N::OddLayouts) &&
+        !tablefill::times_active()) [[likely]] {
+      return;
+    }
+    if (counter < tablefill::kCounts) tablefill::add(static_cast<tablefill::N>(counter), by);
+    return;
+  }
   if (draw_hooks().tablefill_add != nullptr) draw_hooks().tablefill_add(counter, by);
 }
 
@@ -163,7 +173,8 @@ bool stand(State& state, const HostList* list, const descriptor::host::HostHeap&
   StandReal a{&state, list, &host, heap_key, staged_here};
   StandAt s;
   s.part = state.part;
-  s.list = draw_hooks().host_list_id != nullptr ? draw_hooks().host_list_id(list) : 0;
+  s.list = direct_host_list_hooks() ? list->id()
+                                    : (draw_hooks().host_list_id != nullptr ? draw_hooks().host_list_id(list) : 0);
   s.live = state.live.serial();
   s.heap_key = heap_key;
   s.table = table;

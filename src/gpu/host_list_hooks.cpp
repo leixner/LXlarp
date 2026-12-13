@@ -106,6 +106,7 @@ void fill_list_hooks() noexcept {
   d.host_list_defer_host_read = [](const HostList* h, const u8* src, usize len,
                                    std::move_only_function<void()> read) { h->defer_host_read(src, len, std::move(read)); };
   draw::set_draw_hooks(d);
+  draw::register_direct_host_list_hooks(d);
 
   // shadow.rs's copies: `list` is the host list the copy is used on.
   shadow::CopyHooks s = shadow::copy_hooks();

@@ -363,10 +363,18 @@ template <class A>
   if (built.counts.moved != now.moved) {
     a.add(filled::kRetaken, 1);
     bool changed = false;
+    usize retake_bytes = 0;
     for (usize i = 0; i < built.entries.size(); ++i) {
       const u32 e = built.entries[i];
       const u32 k = e & kTableIndex;
-      if (std::find(built.bytes.begin(), built.bytes.end(), static_cast<TableSlot>(k)) != built.bytes.end()) continue;
+      if (built.unique_slots) {
+        if (retake_bytes < built.bytes.size() && built.bytes[retake_bytes] == static_cast<TableSlot>(k)) {
+          ++retake_bytes;
+          continue;
+        }
+      } else if (std::find(built.bytes.begin(), built.bytes.end(), static_cast<TableSlot>(k)) != built.bytes.end()) {
+        continue;
+      }
       const u32 word = built.words[k];
       std::optional<std::pair<Own, u32>> kept;
       if (const Own own = own_of(e); own != Own::None) kept = std::pair<Own, u32>{own, word};

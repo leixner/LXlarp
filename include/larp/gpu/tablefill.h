@@ -104,6 +104,8 @@ void persistent_tables(usize array, usize count, usize made, usize layout_at, us
 void written(u64 dst, u64 len);
 // Counts `by` of `n`.
 void add(N n, u64 by);
+// Whether per-frame tablefill timing counters are enabled.
+[[nodiscard]] bool times_active() noexcept;
 // Behind the report of the card's time (LARP_CARD_TIMES): the counts since the last report, per frame of `frames`.
 void report(f64 frames);
 

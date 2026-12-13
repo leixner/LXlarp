@@ -136,7 +136,7 @@ class Staging {
   // A piece cut from arena `arena` (a Piece's) is taken by submission
   // `number`: the arena is used again once that one has finished. Nothing
   // for a buffer of its own.
-  void taken(std::optional<usize> arena, u64 number) noexcept;
+  void taken(std::optional<usize> arena, u64 number, u32 count = 1) noexcept;
   // Takes spare arenas no upload has used for a while. Keeps the current
   // arena ready for the next cut. The caller drops the returned buffers
   // outside its lock.

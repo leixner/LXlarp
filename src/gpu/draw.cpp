@@ -9,6 +9,8 @@
 
 #include "larp/core/log.h"
 #include "larp/gpu/bufobj.h"
+#include "larp/gpu/host_list.h"
+#include "larp/gpu/tablefill.h"
 
 namespace larp::gpu::draw {
 
@@ -18,17 +20,66 @@ constexpr const char* kModule = "larp_gpu::draw";
 constexpr auto kRelaxed = std::memory_order_relaxed;
 
 DrawHooks g_hooks;
+std::atomic<bool> g_direct_host_list_hooks{false};
+std::atomic<bool> g_direct_tablefill_add{false};
+
+struct DirectHostListFns {
+  u64 (*id)(const HostList*) = nullptr;
+  std::pair<u64, u64> (*refresh_key)(const HostList*) = nullptr;
+  u64 (*texture_writes)(const HostList*) = nullptr;
+  std::pair<u64, u64> (*uses_key)(const HostList*) = nullptr;
+  bool (*pass_state_left)(const HostList*) = nullptr;
+  void (*used_pipeline)(const HostList*, std::string_view) = nullptr;
+  void (*note_program)(const HostList*, std::string (*)(const void*), const void*) = nullptr;
+};
+DirectHostListFns g_reg_hl{};
+void (*g_reg_tf_add)(u32, u64) = nullptr;
+
+void update_direct_flags() noexcept {
+  const bool hl_ok = g_reg_hl.id != nullptr && g_hooks.host_list_id == g_reg_hl.id &&
+                     g_hooks.host_list_refresh_key == g_reg_hl.refresh_key &&
+                     g_hooks.host_list_texture_writes == g_reg_hl.texture_writes &&
+                     g_hooks.host_list_uses_key == g_reg_hl.uses_key &&
+                     g_hooks.host_list_pass_state_left == g_reg_hl.pass_state_left &&
+                     g_hooks.host_list_used_pipeline == g_reg_hl.used_pipeline &&
+                     g_hooks.host_list_note_program == g_reg_hl.note_program;
+  g_direct_host_list_hooks.store(hl_ok, kRelaxed);
+  g_direct_tablefill_add.store(g_reg_tf_add != nullptr && g_hooks.tablefill_add == g_reg_tf_add, kRelaxed);
+}
 
 usize side(bool compute) noexcept { return compute ? 1 : 0; }
 
 void add(u32 counter, u64 by) {
+  if (g_direct_tablefill_add.load(kRelaxed)) [[likely]] {
+    if (counter != static_cast<u32>(tablefill::N::Dropped) && counter != static_cast<u32>(tablefill::N::OddLayouts) &&
+        !tablefill::times_active()) [[likely]] {
+      return;
+    }
+    if (counter < tablefill::kCounts) tablefill::add(static_cast<tablefill::N>(counter), by);
+    return;
+  }
   if (g_hooks.tablefill_add != nullptr) g_hooks.tablefill_add(counter, by);
 }
 
 }  // namespace
 
-void set_draw_hooks(const DrawHooks& hooks) noexcept { g_hooks = hooks; }
+void set_draw_hooks(const DrawHooks& hooks) noexcept {
+  g_hooks = hooks;
+  update_direct_flags();
+}
 const DrawHooks& draw_hooks() noexcept { return g_hooks; }
+void register_direct_host_list_hooks(const DrawHooks& hooks) noexcept {
+  g_reg_hl = {hooks.host_list_id, hooks.host_list_refresh_key, hooks.host_list_texture_writes,
+              hooks.host_list_uses_key, hooks.host_list_pass_state_left, hooks.host_list_used_pipeline,
+              hooks.host_list_note_program};
+  update_direct_flags();
+}
+bool direct_host_list_hooks() noexcept { return g_direct_host_list_hooks.load(kRelaxed); }
+void register_direct_tablefill_add(void (*fn)(u32, u64)) noexcept {
+  g_reg_tf_add = fn;
+  update_direct_flags();
+}
+bool direct_tablefill_add() noexcept { return g_direct_tablefill_add.load(kRelaxed); }
 
 namespace counters {
 alignas(64) std::atomic<u64> drawn{0};
@@ -107,12 +158,13 @@ void Seen::begin(const HostList* host, u64 live_now) {
     clear();
     live = live_now;
   }
-  const u64 id = g_hooks.host_list_id(host);
+  const bool direct = g_direct_host_list_hooks.load(kRelaxed);
+  const u64 id = direct ? host->id() : g_hooks.host_list_id(host);
   if (list != id) {
     list = id;
     empty_list_bits();
-    refresh = g_hooks.host_list_refresh_key(host).second;
-    textures = g_hooks.host_list_texture_writes(host);
+    refresh = direct ? host->refresh_key().second : g_hooks.host_list_refresh_key(host).second;
+    textures = direct ? host->texture_writes() : g_hooks.host_list_texture_writes(host);
   }
 }
 
@@ -159,7 +211,8 @@ void Seen::made_ready(const HostList* host, usize n, Steady steady) {
 }
 
 void Seen::refreshes_now(const HostList* host) {
-  const u64 epoch = g_hooks.host_list_refresh_key(host).second;
+  const u64 epoch = g_direct_host_list_hooks.load(kRelaxed) ? host->refresh_key().second
+                                                            : g_hooks.host_list_refresh_key(host).second;
   if (epoch != refresh) {
     refresh = epoch;
     read.clear();
@@ -169,7 +222,8 @@ void Seen::refreshes_now(const HostList* host) {
 }
 
 void Seen::textures_now(const HostList* host) {
-  const u64 writes = g_hooks.host_list_texture_writes(host);
+  const u64 writes = g_direct_host_list_hooks.load(kRelaxed) ? host->texture_writes()
+                                                             : g_hooks.host_list_texture_writes(host);
   if (writes != textures) {
     textures = writes;
     texture.clear();
@@ -248,13 +302,15 @@ void Sent::constants(const HostList* list, bool compute, u32 param, std::span<co
 
 Span32 constant_span(const std::vector<u32>* prev, std::span<const u32> next) {
   if (prev == nullptr || prev->size() != next.size()) return {0, next.size()};
-  if (std::equal(prev->begin(), prev->end(), next.begin())) return {0, 0};
-  usize first = 0;
-  while ((*prev)[first] == next[first]) ++first;
-  usize tail = 0;
   const usize n = next.size();
+  const u32* const a = prev->data();
+  const u32* const b = next.data();
+  usize first = 0;
+  while (first < n && a[first] == b[first]) ++first;
+  if (first == n) return {0, 0};
+  usize tail = 0;
   // Rust: old[first + 1..] reversed, zipped with new reversed.
-  while (tail < n - (first + 1) && (*prev)[n - 1 - tail] == next[n - 1 - tail]) ++tail;
+  while (tail < n - (first + 1) && a[n - 1 - tail] == b[n - 1 - tail]) ++tail;
   return {first, n - tail};
 }
 
