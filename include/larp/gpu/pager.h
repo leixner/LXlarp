@@ -114,6 +114,10 @@ void line(f64 frames);
 // before the arena is open (upstream larp #5690).
 [[nodiscard]] std::optional<std::array<u64, 3>> pressure_sample();
 
+// Pass the latest card-memory headroom after the renderer's margin and
+// cache reserve. No driver query or card-memory lock on a title allocation.
+void stream_headroom(u64 bytes) noexcept;
+
 struct PagerHooks {
   // host::host()'s adapter_memory() (null, or no host: 0).
   u64 (*host_adapter_memory)() = nullptr;
@@ -171,6 +175,14 @@ inline constexpr u8 kBudgetTitles = 0, kBudgetAsked = 1, kBudgetAuto = 2;
 inline constexpr u64 kSmallReserveMaxAlloc = u64{256} << 10;
 // The headroom above a lowered budget kept for those, never past the title's own budget.
 inline constexpr u64 kSmallReserveBytes = u64{128} << 20;
+inline constexpr u64 kBurstBytes = u64{64} << 20;
+inline constexpr u64 kBurstGuard = u64{256} << 20;
+
+[[nodiscard]] constexpr u64 burst_ceiling(u64 budget, u64 own) noexcept {
+  if (own <= budget) return 0;
+  return own - budget < kBurstBytes ? own : budget + kBurstBytes;
+}
+void set_stream_options_for_tests(std::optional<bool> reuse, std::optional<bool> burst) noexcept;
 
 // The ceiling the reserve may reach (the title's own budget, `own`): only for a budget asked for at launch
 // (--stream-budget) with the process's card budget known; an automatic budget or an unknown card budget has none.
