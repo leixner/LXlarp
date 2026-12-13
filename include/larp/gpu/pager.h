@@ -239,9 +239,13 @@ constexpr u64 burst_allowance(u64 spare, u64 reserve, bool adaptive) noexcept {
 }
 struct StreamOptions {
   bool wide = false, large = false, raised = false, adaptive = false;
+  u64 pool_mb = 0;
+  u64 max_map_mb = 0;
 };
-[[nodiscard]] constexpr u64 raised_pool(u64 base, u64 own, u64 process, u64 physical, u64 spare, u64 reserve) noexcept {
-  constexpr u64 target = u64{2800} << 20;
+[[nodiscard]] constexpr u64 raised_pool(u64 base, u64 own, u64 process, u64 physical, u64 spare, u64 reserve,
+                                        u64 target_mb = 2800) noexcept {
+  const u64 clamped_mb = target_mb > 3600 ? 3600 : (target_mb ? target_mb : 2800);
+  const u64 target = clamped_mb << 20;
   if (!base || base >= target || own <= target || physical < (u64{7680} << 20) || process < (u64{6400} << 20))
     return base;
   return spare >= target - base + reserve + kBurstGuard ? target : base;

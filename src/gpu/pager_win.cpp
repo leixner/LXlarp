@@ -571,10 +571,14 @@ void lower_budget() {
   const u64 physical = g_hooks.host_adapter_memory != nullptr ? g_hooks.host_adapter_memory() : 0;
   const auto figures = cardmem::figures();
   const u64 process = figures ? figures->budget : 0;
-  const auto options = g_test_burst.has_value() ? g_test_options :
-      StreamOptions{requested("LARP_STREAM_MAP_8M"), requested("LARP_STREAM_RESERVE_128M"),
-                    requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_ADAPTIVE")};
-  g_max_map = options.wide ? (u64{8} << 20) : kBurstMaxMap;
+  const auto options = g_test_burst.has_value() ? g_test_options : [&] {
+    const bool map16 = requested("LARP_STREAM_MAP_16M");
+    const bool pool3300 = requested("LARP_STREAM_POOL_3300M");
+    return StreamOptions{map16 || requested("LARP_STREAM_MAP_8M"), requested("LARP_STREAM_RESERVE_128M"),
+                         pool3300 || requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_ADAPTIVE"),
+                         pool3300 ? u64{3300} : u64{0}, map16 ? u64{16} : u64{0}};
+  }();
+  g_max_map = options.max_map_mb ? (options.max_map_mb << 20) : (options.wide ? (u64{8} << 20) : kBurstMaxMap);
   const u64 reserve = options.large ? (u64{128} << 20) : kBurstBytes;
   g_reserve.store(reserve, std::memory_order_relaxed);
   u64 asked = auto_stream_budget(launch, process, physical);
@@ -583,7 +587,8 @@ void lower_budget() {
   // The title's pool budget, eight bytes in its mapped image.
   const u64 own = read64(t.budget);
   if (!launch && options.raised)
-    asked = raised_pool(asked, own, process, physical, g_spare.load(std::memory_order_relaxed), reserve);
+    asked = raised_pool(asked, own, process, physical, g_spare.load(std::memory_order_relaxed), reserve,
+                        options.pool_mb ? options.pool_mb : u64{2800});
   if (own == 0 || asked >= own) {
     log_text(Level::Warn, kModule,
              std::format("streamed memory: the budget asked for ({}) is not below the title's, which stays "
