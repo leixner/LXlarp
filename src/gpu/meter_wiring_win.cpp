@@ -127,7 +127,10 @@ void meter_side(Side which, f64 frames) {
   // profiling windows here, leaving the portable meter contract intact.
   static std::atomic<u64> submit_frames{0};
   switch (which) {
-    case Side::OverlayFrame: overlay::perf::frame(); break;
+    case Side::OverlayFrame:
+      pager::present_probe(static_cast<u64>(pipeline::making()), draw::drawn());
+      overlay::perf::frame();
+      break;
     case Side::CardzonesFrame:
       if (submit_profile::enabled()) submit_frames.fetch_add(1, kRelaxed);
       cardzones::frame();

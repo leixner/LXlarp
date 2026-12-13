@@ -229,6 +229,7 @@ void view_slot_freeing(uint64_t handle) { gpu::descriptor::view_slot_freeing(han
 void view_slot_freed(uint64_t handle) { gpu::descriptor::view_slot_freed(handle); }
 void slotfree_placed(uintptr_t push) { gpu::slotfree::placed(push); }
 void slotfree_defer(uint64_t slot) { gpu::slotfree::defer(slot); }
+bool prefetch_ready() noexcept { return gpu::pager::prefetch_ready(); }
 uint32_t cardmem_texture_drop() { return gpu::cardmem::texture_drop(); }
 void cardmem_texture_drop_placed() { gpu::cardmem::texture_drop_placed(); }
 void cardmem_ask_texture_drop(uint32_t levels) { gpu::cardmem::ask_texture_drop(levels); }

@@ -108,6 +108,8 @@ std::atomic<u64> g_committed{0};
 // Hand-outs refused since the start, for any reason: never reset, so a reader
 // takes differences (cardmem's streaming pressure).
 std::atomic<u64> g_refused_total{0};
+std::atomic<bool> g_prefetch{false};
+std::atomic<u64> g_ready_frames{0};
 // Count actual sleeps separately from the refusal burst and the generation
 // recheck. Timed only with submission diagnostics enabled.
 std::atomic<u64> g_parks{0}, g_park_ns{0}, g_park_wakes{0};
@@ -553,6 +555,8 @@ std::optional<State> g_state;
 // multiple of 64 KiB, as the title counts its use. Only lower: one at or
 // above the title's leaves the title's.
 void lower_budget() {
+  g_prefetch = false;
+  g_ready_frames = 0;
   g_reuse_slots = false;
   g_burst_ceiling = 0;
   const u64 launch = g_asked.load(std::memory_order_relaxed) & ~u64{0xFFFF};
@@ -819,6 +823,8 @@ void reset() {
   g_budget_from.store(kBudgetTitles, std::memory_order_relaxed);
   g_native_budget.store(0, std::memory_order_relaxed);
   g_burst_ceiling = 0;
+  g_prefetch = false;
+  g_ready_frames = 0;
   g_reuse_slots = false;
   g_partial_hits = g_too_large = g_no_spare = g_cap_hit = 0;
   g_reuse_hits.store(0, std::memory_order_relaxed);
@@ -1189,6 +1195,44 @@ std::optional<std::array<u64, 3>> pressure_sample() {
   return std::array<u64, 3>{g_refused_total.load(std::memory_order_relaxed), used, budget};
 }
 
+bool prefetch_ready() noexcept { return g_prefetch.load(std::memory_order_relaxed); }
+
+void present_probe(u64 compiling, u64 draws) {
+  static const bool ahead = requested("LARP_MIP_PREFETCH");
+  static const bool trace = requested("LARP_STREAM_HITCH");
+  if (!ahead && !trace) return;
+  // Called once by the presentation meter. Never take the allocator lock.
+  const auto sample = pressure_sample();
+  if (!sample) {
+    g_prefetch.store(false, std::memory_order_relaxed);
+    return;
+  }
+  const auto [total, used, budget] = *sample;
+  const auto now = SteadyClock::now();
+  const u64 ceiling = g_burst_ceiling.load(std::memory_order_relaxed);
+  const u64 allowance = ceiling > budget ? std::min(available_burst(), ceiling - budget) : 0;
+  struct Previous {
+    SteadyClock::time_point at;
+    u64 refused, used, draws, compiling;
+    u32 quiet;
+  };
+  thread_local Previous prev{now, total, used, draws, compiling, 0};
+  const u64 delta = total >= prev.refused ? total - prev.refused : 0;
+  const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, delta);
+  const bool ready = ahead && quiet == 8;
+  const bool was_ready = prefetch_ready();
+  g_prefetch.store(ready, std::memory_order_relaxed);
+  if (ready) g_ready_frames.fetch_add(1, std::memory_order_relaxed);
+  const auto elapsed = std::chrono::duration<double, std::milli>(now - prev.at).count();
+  if (trace && elapsed >= 120.0)
+    log_text(Level::Info, kModule,
+             std::format("stream hitch: ms={:.2f} refused={} used_before_kib={} used_kib={} budget_kib={} "
+                         "allowance_kib={} compiling_before={} compiling={} draws={} prefetch_before={}",
+                         elapsed, delta, prev.used >> 10, used >> 10, budget >> 10, allowance >> 10,
+                         prev.compiling, compiling, draws >= prev.draws ? draws - prev.draws : 0, was_ready));
+  prev = {now, total, used, draws, compiling, quiet};
+}
+
 void line(f64 frames) {
   if (g_arena[1].load(std::memory_order_relaxed) == 0) return;
   MapSizes sizes;
@@ -1198,6 +1242,9 @@ void line(f64 frames) {
   const auto mb = [](u64 b) { return static_cast<f64>(b) / static_cast<f64>(1 << 20); };
   const Refused refused{n[kRefusedBudget], n[kRefusedBudgetBytes], n[kRefusedRoom], n[kRefusedRoomBytes]};
   if (submit_profile::enabled() && frames > 0) {
+    if (requested("LARP_MIP_PREFETCH"))
+      log_text(Level::Info, kModule, std::format("mip prefetch: ready_frames={} frames={:.0f}",
+               g_ready_frames.exchange(0, std::memory_order_relaxed), frames));
     const auto parks = g_parks.exchange(0, std::memory_order_relaxed);
     const auto wakes = g_park_wakes.exchange(0, std::memory_order_relaxed);
     const auto ns = g_park_ns.exchange(0, std::memory_order_relaxed);

@@ -288,6 +288,11 @@ inline constexpr usize kUnknown = 0, kStale = 1, kOtherDesc = 2, kOutside = 3, k
 // those it meets or touches: the bytes it adds to those covered, and whether
 // it meets bytes already landed.
 [[nodiscard]] std::pair<usize, bool> cover(std::map<usize, usize>& landed, usize from, usize to);
+// Give a once-reused small mip one turn over a cold, no-smaller entry.
+// The existing eviction path still enforces the byte limit and pressure trims.
+constexpr bool retain_mip(u32 first, u32 hits, u64 bytes, u32 next_hits, u64 next_bytes) noexcept {
+  return first <= 2 && hits >= 1 && bytes && bytes <= (u64{512} << 10) && !next_hits && next_bytes >= bytes;
+}
 // Prefer a repeatedly reused fine mip over a similarly sized cold neighbour.
 constexpr bool protect_mip(u32 first, u32 hits, u64 bytes, u32 next_hits, u64 next_bytes) noexcept {
   return first <= 1 && hits >= 2 && bytes > 0 && bytes <= (u64{2} << 20) &&

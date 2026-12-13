@@ -183,6 +183,15 @@ void frames(u32 n) {
 
 }  // namespace
 
+TEST(gpu_mips_retain_small_reused_levels_only_over_cold_entries) {
+  CK(md::retain_mip(2, 1, 524288, 0, 524288));
+  CK(!md::retain_mip(3, 1, 1024, 0, 1024));
+  CK(!md::retain_mip(1, 0, 1024, 0, 1024));
+  CK(!md::retain_mip(1, 1, 1024, 1, 1024));
+  CK(!md::retain_mip(1, 1, 1024, 0, 1023));
+  CK(!md::retain_mip(1, 1, 524289, 0, 524289));
+}
+
 TEST(gpu_mips_hot_reuse_prefers_only_repeated_fine_hits_over_cold_entries) {
   CK(md::protect_mip(1, 2, 1024, 0, 512));
   CK(!md::protect_mip(0, 1, 1024, 0, 512));

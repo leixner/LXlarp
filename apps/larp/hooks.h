@@ -144,7 +144,7 @@ void first_person_selecting(u32* mode) noexcept;
 [[nodiscard]] std::vector<std::pair<uptr, usize>> physical_chunks(const u8* map);
 // The title's band of a streamed texture less `drop` levels, at least 0.
 [[nodiscard]] u32 stream_band_of(float d2, const float* thresholds, u32 n, float scale, u32 drop,
-                                 bool near_detail = false) noexcept;
+                                 bool near_detail = false, bool prefetch = false) noexcept;
 // A 7-byte instruction `head` + rel32 at `at` that addresses `to`; none out of reach.
 [[nodiscard]] std::optional<std::array<u8, 7>> lea_to(uptr at, std::array<u8, 3> head, uptr to) noexcept;
 

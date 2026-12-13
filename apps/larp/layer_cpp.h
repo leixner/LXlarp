@@ -76,6 +76,7 @@ namespace larp::app::cpp_gpu {
 #define LARP_CPP_GPU_DECLARE(name) decltype(::larp_rs_##name) name;
 LARP_CPP_GPU_CALLS(LARP_CPP_GPU_DECLARE)
 #undef LARP_CPP_GPU_DECLARE
+[[nodiscard]] bool prefetch_ready() noexcept;
 
 }  // namespace larp::app::cpp_gpu
 

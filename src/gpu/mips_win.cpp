@@ -273,6 +273,13 @@ std::optional<u64> kept_cap() {
 // lock.
 std::atomic<bool> g_has_kept{false};
 
+bool keep_recent() {
+  static const bool on = [] {
+    const char* v = std::getenv("LARP_MIP_RETAIN");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return on;
+}
 bool keep_hot() {
   static const bool on = [] {
     const char* v = std::getenv("LARP_MIP_HOT");
@@ -411,13 +418,17 @@ struct Store {
     // A reused fine mip can skip one ordinary eviction. Never defer a
     // pressure eviction, a zero budget, or the only possible victim.
     while (limit == 0 || kept_bytes > limit) {
-      if (limit && kept.size() > 1 && (keep_fine() || keep_hot())) {
+      if (limit && kept.size() > 1 && (keep_fine() || keep_hot() || keep_recent())) {
         auto it = by_name.find(kept.begin()->second);
         bool protect = false;
-        if (keep_hot() && it != by_name.end() && !it->second.protected_once && it->second.hits >= 2) {
+        if (it != by_name.end() && !it->second.protected_once && it->second.hits) {
           const auto next = by_name.find(std::next(kept.begin())->second);
-          protect = next != by_name.end() && protect_mip(it->first.first, it->second.hits, it->second.bytes,
-                                                        next->second.hits, next->second.bytes);
+          if (next != by_name.end()) {
+            const auto prefer = [&](auto rule) {
+              return rule(it->first.first, it->second.hits, it->second.bytes, next->second.hits, next->second.bytes);
+            };
+            protect = (keep_hot() && prefer(protect_mip)) || (keep_recent() && prefer(retain_mip));
+          }
         }
         if (it != by_name.end() && (protect || it->second.second_chance)) {
           it->second.protected_once = protect;

@@ -121,6 +121,17 @@ struct Arena {
 
 }  // namespace
 
+TEST(gpu_pager_prefetch_hysteresis) {
+  constexpr u64 m = 1u << 20;
+  CHECK(pd::prefetch_frames(6, 100*m, 100*m, 64*m, 0) == 7);
+  CHECK(pd::prefetch_frames(7, 132*m, 100*m, 64*m, 0) == 8);
+  CHECK(pd::prefetch_frames(8, 132*m, 100*m, 64*m, 0) == 8);
+  CHECK(pd::prefetch_frames(8, 132*m+1, 100*m, 64*m, 0) == 0);
+  CHECK(pd::prefetch_frames(8, 90*m, 100*m, 31*m, 0) == 0);
+  CHECK(pd::prefetch_frames(8, 90*m, 100*m, 64*m, 1) == 0);
+  CHECK(pd::prefetch_frames(8, 0, 0, 64*m, 0) == 0);
+}
+
 TEST(gpu_pager_auto_stream_budget_only_lowers_small_cards_without_an_asked_budget) {
   constexpr u64 kGib = u64{1} << 30;
   // An asked-for budget always stands, whatever the card.

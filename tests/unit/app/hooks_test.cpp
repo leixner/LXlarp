@@ -164,6 +164,18 @@ TEST(hooks_physical_chunks) {
   CHECK(hooks::physical_chunks(map).empty());
 }
 
+TEST(hooks_stream_band_prefetch) {
+  const float t[] = {4, 16, 64, 65};
+  CHECK(hooks::stream_band_of(4.9F, t, 3, 1, 0, true, true) == 3);
+  CHECK(hooks::stream_band_of(5.1F, t, 3, 1, 0, true, true) == 2);
+  CHECK(hooks::stream_band_of(10, t, 3, 2, 0, false, true) == 2);
+  CHECK(hooks::stream_band_of(74, t, 3, 1, 0, true, true) == 1);
+  CHECK(hooks::stream_band_of(75, t, 3, 1, 0, true, true) == 0);
+  CHECK(hooks::stream_band_of(66, t, 4, 1, 0, true, true) == 0);
+  CHECK(hooks::stream_band_of(4.2F, t, 3, 1, 1, true, true) == 1);
+  CHECK(hooks::stream_band_of(1, nullptr, 0, 1, 0, true, true) == 3);
+}
+
 TEST(hooks_stream_band) {
   const float t[3] = {4.0F, 16.0F, 64.0F};
   CHECK(hooks::stream_band_of(4.4F, t, 3, 1.0F, 0, true) == 3);

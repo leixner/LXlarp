@@ -108,6 +108,8 @@ void free_map(u8* map);
 
 // The allocator's frame line, in every build.
 void line(f64 frames);
+void present_probe(u64 compiling, u64 draws);
+[[nodiscard]] bool prefetch_ready() noexcept;
 
 // The streamed pool as cardmem's streaming pressure reads it: hand-outs
 // refused since the start, and the title's pool use and budget in bytes. None
@@ -139,6 +141,14 @@ void set_pager_hooks(const PagerHooks& hooks) noexcept;
 void install_hooks();
 
 namespace detail {
+// Leave room for normal demand inside the pool and its guarded allowance.
+// Wait for eight quiet frames before resuming the earlier distance bands.
+constexpr u32 prefetch_frames(u32 quiet, u64 used, u64 budget, u64 allowance, u64 refused) noexcept {
+  constexpr u64 margin = u64{32} << 20;
+  if (!budget || allowance < margin || refused || (used > budget && used - budget > allowance - margin)) return 0;
+  return quiet < 8 ? quiet + 1 : 8;
+}
+
 
 inline constexpr usize kSlot = usize{4} << 10;
 // The smallest chunk that gets a block of its own.
