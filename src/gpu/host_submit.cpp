@@ -299,8 +299,10 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // The ranges shaders write are counted for it (with the relay).
   k.preparing(number);
   const u64 started = k.now_us();
-  std::vector<ID3D12CommandList*> lists;
-  lists.reserve(2 * runs.size());
+  thread_local std::vector<ID3D12CommandList*> lists_pool;
+  lists_pool.clear();
+  if (lists_pool.capacity() < 2 * runs.size()) lists_pool.reserve(2 * runs.size());
+  std::vector<ID3D12CommandList*>& lists = lists_pool;
   const bool route = queue == queues::kCompute && host.async;
   std::vector<ID3D12CommandList*> mirrors;
   // The references sync_list gave, held until the lists are on the queue.
@@ -484,7 +486,8 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // recorded the use, and the close that would send them up has not come or comes later. Its bytes as they are now go
   // up ahead of this submission, as the console's GPU reads them when the list runs; each object once a submission
   // however many of its lists used it.
-  std::unordered_set<const bufobj::Object*> sent_objects;
+  thread_local std::unordered_set<const bufobj::Object*> sent_objects;
+  sent_objects.clear();
   for (const list::HostList* l : runs) {
     for (const bufobj::ObjectRef& object : k.take_open_uses(*l)) {
       if (!k.in_class(*object)) continue;
@@ -493,6 +496,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
       if (k.object_written(object) == bufobj::Closed::Sent) k.sent_at_submission(object->len);
     }
   }
+  sent_objects.clear();
   // Taken buffers' and buffer objects' bytes: up ahead of everything.
   open_writes.finish(submit_profile::TexturePhase::OpenWrites);
   timer.to(Place::SmallSend);

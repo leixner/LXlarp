@@ -247,6 +247,11 @@ void draw(F f, RecordState* s, A... a) {
   if (f != nullptr && s != nullptr) f(s, a...);
 }
 
+u32 current_tid() noexcept {
+  thread_local const u32 tid = GetCurrentThreadId();
+  return tid;
+}
+
 struct FreeBlock {
   void operator()(u8* p) const noexcept { std::free(p); }
 };
@@ -286,8 +291,11 @@ struct List {
   // the draw state the title set.
   std::mutex uploads_mu;
   std::vector<Upload> uploads;
+  u8* upload_cur = nullptr;
+  u8* upload_end = nullptr;
   Host host;
   std::mutex state_mu;
+  std::atomic<u32> owner_tid{0};
   State state;
   // The parts of the recording before `host`, in order, each closed: the
   // list is cut at its waits for memory values (cut).
@@ -758,10 +766,13 @@ Took take_from(List& list, bool with_gate) {
   {
     std::lock_guard lock(list.uploads_mu);
     t.uploads = std::exchange(list.uploads, {});
+    list.upload_cur = nullptr;
+    list.upload_end = nullptr;
   }
   State spare = spare_state();
   {
     std::lock_guard lock(list.state_mu);
+    list.owner_tid.store(0, std::memory_order_release);
     t.state = std::exchange(list.state, std::move(spare));
   }
   return t;
@@ -805,6 +816,10 @@ void with_state(This self, F&& f) {
   const HostList* const list = host_list(self);
   if (list == nullptr) return;
   List& l = list_of(self);
+  if (l.owner_tid.load(std::memory_order_relaxed) == current_tid()) {
+    f(list, l.state.get());
+    return;
+  }
   std::lock_guard lock(l.state_mu);
   f(list, l.state.get());
 }
@@ -826,6 +841,7 @@ Hresult new_title_list(u32 kind, This allocator, This pipeline, const Iid* iid, 
     list->state = State(h.draw_state_new != nullptr ? h.draw_state_new() : nullptr, h.draw_state_drop);
     draw(h.draw_set_pipeline, list->state.get(), pipeline);
   }
+  list->owner_tid.store(current_tid(), std::memory_order_release);
   return object::hand_out(object::kList, list, iid, kListIids, out);
 }
 
@@ -837,6 +853,7 @@ u32 list_type(This self) { return list_of(self).kind; }
 
 Hresult close(This self) {
   LARP_ZONE("list: close");
+  if (self != nullptr) list_of(self).owner_tid.store(0, std::memory_order_release);
   if (const HostList* host = host_list(self)) {
     descriptor::host::clear_list_memo(reinterpret_cast<usize>(host));
     hl::close(host);
@@ -854,6 +871,8 @@ Hresult reset(This self, This allocator, This pipeline) {
   {
     std::lock_guard lock(list.uploads_mu);
     list.uploads.clear();
+    list.upload_cur = nullptr;
+    list.upload_end = nullptr;
   }
   // The parts of a recording that was cut and never submitted go with it (a
   // submission takes the parts it runs). The title neither records into the
@@ -868,13 +887,17 @@ Hresult reset(This self, This allocator, This pipeline) {
     list.open_events.clear();
     list.open_overflow = 0;
   }
-  with_state(self, [&](const HostList* host, RecordState* state) {
+  if (const HostList* const host = host_list(self)) {
+    std::lock_guard lock(list.state_mu);
+    list.owner_tid.store(current_tid(), std::memory_order_release);
     descriptor::host::clear_list_memo(reinterpret_cast<usize>(host));
     hl::reset(host);
     record_compute(host, list.kind);
     if (const auto f = hooks().cardzones_own_start) f(host);
-    draw(hooks().draw_reset, state, pipeline);
-  });
+    draw(hooks().draw_reset, list.state.get(), pipeline);
+  } else {
+    list.owner_tid.store(current_tid(), std::memory_order_release);
+  }
   return object::kOk;
 }
 
@@ -1577,18 +1600,50 @@ u8* allocate_upload(This self, u32 size32, u32 alignment) {
   // (both 32 bits wide: the upper halves of their registers are not the title's)
   const u64 size = size32;
   const usize align = std::max<usize>(alignment, 16);
-  const usize len = static_cast<usize>(size) + align;
   if (self == nullptr || !std::has_single_bit(align)) return nullptr;
-  Upload block(static_cast<u8*>(std::calloc(len, 1)));
-  if (block == nullptr) return nullptr;
-  // The offset is below `align`, so `size` bytes fit after it.
-  const uptr start = reinterpret_cast<uptr>(block.get());
-  u8* const at = block.get() + (((start + (align - 1)) & ~(uptr{align} - 1)) - start);
   List& list = list_of(self);
-  {
-    std::lock_guard lock(list.uploads_mu);
+  const bool owned = list.owner_tid.load(std::memory_order_relaxed) == current_tid();
+  u8* at = nullptr;
+  auto alloc_slice = [&]() -> u8* {
+    constexpr usize kArenaChunk = 65536;
+    if (size <= kArenaChunk / 2 && align <= 4096) {
+      if (list.upload_cur != nullptr) {
+        const uptr cur = reinterpret_cast<uptr>(list.upload_cur);
+        const uptr aligned = (cur + (align - 1)) & ~(uptr{align} - 1);
+        const uptr end = reinterpret_cast<uptr>(list.upload_end);
+        if (aligned <= end && static_cast<usize>(end - aligned) >= size) {
+          u8* const p = reinterpret_cast<u8*>(aligned);
+          list.upload_cur = p + size;
+          if (size != 0) std::memset(p, 0, static_cast<usize>(size));
+          return p;
+        }
+      }
+      Upload chunk(static_cast<u8*>(std::malloc(kArenaChunk)));
+      if (chunk == nullptr) return nullptr;
+      const uptr start = reinterpret_cast<uptr>(chunk.get());
+      const uptr aligned = (start + (align - 1)) & ~(uptr{align} - 1);
+      u8* const p = reinterpret_cast<u8*>(aligned);
+      list.upload_cur = p + size;
+      list.upload_end = chunk.get() + kArenaChunk;
+      list.uploads.push_back(std::move(chunk));
+      if (size != 0) std::memset(p, 0, static_cast<usize>(size));
+      return p;
+    }
+    const usize len = static_cast<usize>(size) + align;
+    Upload block(static_cast<u8*>(std::calloc(len, 1)));
+    if (block == nullptr) return nullptr;
+    const uptr start = reinterpret_cast<uptr>(block.get());
+    u8* const p = block.get() + (((start + (align - 1)) & ~(uptr{align} - 1)) - start);
     list.uploads.push_back(std::move(block));
+    return p;
+  };
+  if (owned) {
+    at = alloc_slice();
+  } else {
+    std::lock_guard lock(list.uploads_mu);
+    at = alloc_slice();
   }
+  if (at == nullptr) return nullptr;
   with_state(self, [&](const HostList*, RecordState* s) {
     draw(hooks().draw_upload_block, s, reinterpret_cast<u64>(at), size);
   });

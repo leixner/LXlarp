@@ -425,15 +425,24 @@ void mips_send(Host& host, u64 number) {
     }
   }
   ops.clear();
-  std::vector<u64> remakes;
-  for (auto& each : shows) {
-    auto [handle, hosted] = std::move(each);
-    const std::vector<u64> slots = t().slots_showing(handle);
-    t().mips_remade(slots.size());
-    remakes.insert(remakes.end(), slots.begin(), slots.end());
-  }
-  if (!remakes.empty()) {
-    run_parallel_handles(remakes, [](u64 slot) { t().remake(slot); }, false);
+  if (!parallel_mirrors_enabled()) {
+    for (auto& each : shows) {
+      auto [handle, hosted] = std::move(each);
+      const std::vector<u64> slots = t().slots_showing(handle);
+      t().mips_remade(slots.size());
+      for (const u64 slot : slots) t().remake(slot);
+    }
+  } else {
+    std::vector<u64> remakes;
+    for (auto& each : shows) {
+      auto [handle, hosted] = std::move(each);
+      const std::vector<u64> slots = t().slots_showing(handle);
+      t().mips_remade(slots.size());
+      remakes.insert(remakes.end(), slots.begin(), slots.end());
+    }
+    if (!remakes.empty()) {
+      run_parallel_handles(remakes, [](u64 slot) { t().remake(slot); }, false);
+    }
   }
 }
 

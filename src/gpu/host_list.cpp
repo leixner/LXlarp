@@ -199,7 +199,7 @@ bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostT
   const u32 cls = host::use_class(wanted);
   u32 before = 0;
   {
-    std::lock_guard lock(named_mu);
+    OwnerLock lock(*this, named_mu);
     Named& n = named_of(named, copy);
     before = std::exchange(n.last, cls);
     if (before != cls) n.seen = 0;
@@ -222,10 +222,10 @@ std::pair<u64, u64> HostList::uses_key() const noexcept {
 void HostList::stated(const std::shared_ptr<resource::HostTexture>& copy, const std::array<u32, 6>& sub, u32 layout,
                       bool written) const {
   {
-    std::lock_guard lock(named_mu);
+    OwnerLock lock(*this, named_mu);
     named_of(named, copy).write |= written;
   }
-  std::lock_guard lock(entries_mu);
+  OwnerLock lock(*this, entries_mu);
   entries.push_back(Stated{copy, sub, layout});
 }
 
@@ -397,7 +397,7 @@ bool HostList::skippable_after_steps() const {
 }
 
 void HostList::used_pipeline(std::string_view name) const {
-  std::lock_guard lock(pipelines_mu);
+  OwnerLock lock(*this, pipelines_mu);
   if (!pipelines.contains(name)) pipelines.emplace(name);
 }
 
@@ -481,6 +481,7 @@ HostList::~HostList() {
 }
 
 void HostList::close() const {
+  owner_tid_.store(0, std::memory_order_release);
   const host::HostListCalls& c = calls();
   if (c.query_close != nullptr) c.query_close(*this);
   if (c.card_budget_out != nullptr) c.card_budget_out(*this);
@@ -517,10 +518,13 @@ void HostList::reset() const {
 void HostList::open() const {
   if (const std::optional<std::string> e = open_side(kLeaseList, list)) {
     calls().fail(std::format("a host command list did not reset ({})", *e));
+    return;
   }
+  owner_tid_.store(this_thread_token(), std::memory_order_release);
 }
 
 void HostList::release() const {
+  owner_tid_.store(0, std::memory_order_release);
   clear();
   std::lock_guard lock(leases_mu);
   for (auto& lease : leases) lease.reset();
@@ -547,6 +551,7 @@ void HostList::closed_side(usize side) const {
 }
 
 void HostList::clear() const {
+  owner_tid_.store(0, std::memory_order_release);
   const host::HostListCalls& c = calls();
   alive.used();
   id_.store(host::fresh_id(), std::memory_order_relaxed);
@@ -624,17 +629,40 @@ ID3D12GraphicsCommandList* HostList::prelude(PreludeNotes& noted) const {
     // copy state by the copy), which the list's draws then read.
     if (c.fill_late_prelude != nullptr) c.fill_late_prelude();
     if (c.uav_barrier != nullptr) c.uav_barrier(side);
-    std::vector<ID3D12Resource*> chunks;
+    std::array<ID3D12Resource*, 16> chunks_stack{};
+    usize chunks_stack_n = 0;
+    std::vector<ID3D12Resource*> chunks_heap;
+    auto push_chunk = [&](ID3D12Resource* chunk) {
+      if (chunks_heap.empty()) {
+        for (usize i = 0; i < chunks_stack_n; ++i)
+          if (chunks_stack[i] == chunk) return;
+        if (chunks_stack_n < chunks_stack.size()) {
+          chunks_stack[chunks_stack_n++] = chunk;
+          return;
+        }
+        chunks_heap.assign(chunks_stack.begin(), chunks_stack.end());
+      } else if (std::ranges::find(chunks_heap, chunk) != chunks_heap.end()) {
+        return;
+      }
+      chunks_heap.push_back(chunk);
+    };
     for (const CardFill& f : fills) {
       if (c.copy_buffer_region != nullptr) {
         c.copy_buffer_region(side, f.chunk, f.at, static_cast<ID3D12Resource*>(f.copy->buffer.get()), f.from, f.len);
       }
-      if (std::ranges::find(chunks, f.chunk) == chunks.end()) chunks.push_back(f.chunk);
+      push_chunk(f.chunk);
     }
-    std::vector<host::Transition> read;
-    read.reserve(chunks.size());
-    for (ID3D12Resource* chunk : chunks) read.push_back(host::Transition{chunk, kCopyDest, kGenericRead});
-    host::barrier(side, read);
+    if (chunks_heap.empty()) {
+      std::array<host::Transition, 16> read_stack{};
+      for (usize i = 0; i < chunks_stack_n; ++i)
+        read_stack[i] = host::Transition{chunks_stack[i], kCopyDest, kGenericRead};
+      host::barrier(side, std::span<const host::Transition>(read_stack.data(), chunks_stack_n));
+    } else {
+      std::vector<host::Transition> read;
+      read.reserve(chunks_heap.size());
+      for (ID3D12Resource* chunk : chunks_heap) read.push_back(host::Transition{chunk, kCopyDest, kGenericRead});
+      host::barrier(side, read);
+    }
     if (c.cardzones_layer_close != nullptr) c.cardzones_layer_close(side);
     if (c.close != nullptr) e = c.close(side);
   }

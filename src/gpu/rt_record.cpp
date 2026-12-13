@@ -452,9 +452,10 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
   const u64 base = scratch_buffer ? gpu_of(scratch_buffer) : 0;
   // One barrier for the builds and the copies of the positions: both read what shaders wrote earlier on this list,
   // and a copy written again in place may have been read by a dispatch before it.
-  std::vector<Barrier> before{uav_barrier()};
-  if (post) before.push_back(transition_barrier(post->resource, kStateCommon, kStateUnorderedAccess));
-  barriers4(l4, before);
+  std::array<Barrier, 2> before{uav_barrier()};
+  usize before_n = 1;
+  if (post) before[before_n++] = transition_barrier(post->resource, kStateCommon, kStateUnorderedAccess);
+  barriers4(l4, std::span<const Barrier>(before.data(), before_n));
   used_pipeline(l, "[layer: host ray-tracing builds]");
   // The copies of the positions, from what the builds read.
   if (!writes.empty()) {

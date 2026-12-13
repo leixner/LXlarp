@@ -333,6 +333,30 @@ struct HostList {
   [[nodiscard]] std::optional<std::pair<ID3D12Resource*, u64>> indirect_slot(u64 size) const;
 
   // ---- state (the Rust's fields, each behind its own lock as there) ----
+  // Recording thread token while the host list is open (0 when closed/reset).
+  // Recording methods skip per-field mutexes when called from the owner thread.
+  mutable std::atomic<u64> owner_tid_{0};
+  static u64 this_thread_token() noexcept {
+    thread_local const u64 token = [] {
+      static std::atomic<u64> next{1};
+      return next.fetch_add(1, std::memory_order_relaxed);
+    }();
+    return token;
+  }
+  struct OwnerLock {
+    std::mutex* mu = nullptr;
+    OwnerLock(const HostList& list, std::mutex& m) {
+      if (list.owner_tid_.load(std::memory_order_relaxed) != this_thread_token()) {
+        mu = &m;
+        mu->lock();
+      }
+    }
+    ~OwnerLock() {
+      if (mu != nullptr) mu->unlock();
+    }
+    OwnerLock(const OwnerLock&) = delete;
+    OwnerLock& operator=(const OwnerLock&) = delete;
+  };
   mutable std::mutex named_mu;
   // By host copy (its pointer).
   mutable std::unordered_map<usize, Named> named;

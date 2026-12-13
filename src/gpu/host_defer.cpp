@@ -135,7 +135,7 @@ void push(std::vector<host::Step>& to, host::Step::Kind kind, usize dst, usize s
 }  // namespace
 
 void HostList::defer_copy(u8* dst, const u8* src, usize len, StepFrom from) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   push(deferred.copies, host::Step::Kind::Copy, reinterpret_cast<usize>(dst), reinterpret_cast<usize>(src), len);
   deferred.copies.back().from = from;
   deferred.refreshed.clear();
@@ -143,7 +143,7 @@ void HostList::defer_copy(u8* dst, const u8* src, usize len, StepFrom from) cons
 }
 
 void HostList::defer_refresh(const std::shared_ptr<shadow::Shadow>& copy, usize address, usize len, u32 ask) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   const host::RefreshKey key{reinterpret_cast<usize>(copy.get()), address, len};
   if (deferred.refreshed.insert(key).second) {
     push(deferred.copies, host::Step::Kind::Refresh, 0, address, len);
@@ -153,7 +153,7 @@ void HostList::defer_refresh(const std::shared_ptr<shadow::Shadow>& copy, usize 
 }
 
 void HostList::defer_exact(const std::shared_ptr<shadow::Shadow>& copy, usize address, usize len, u32 ask) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   // Apart from a plain refresh of the same range.
   const host::RefreshKey key{reinterpret_cast<usize>(copy.get()), address, len | usize{1} << 63};
   if (deferred.refreshed.insert(key).second) {
@@ -164,13 +164,13 @@ void HostList::defer_exact(const std::shared_ptr<shadow::Shadow>& copy, usize ad
 }
 
 void HostList::defer_gpu_write(const std::shared_ptr<shadow::Shadow>& copy, usize address, usize len) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   push(deferred.copies, host::Step::Kind::GpuWrite, 0, address, len);
   deferred.copies.back().copy = copy;
 }
 
 void HostList::defer_read_back(ID3D12Resource* buffer, u8* dst, std::array<usize, 3> rows) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   deferred.backs.push_back(host::Back{buffer, reinterpret_cast<usize>(dst), rows});
 }
 
@@ -180,17 +180,17 @@ std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> HostList::
 }
 
 void HostList::note_wrote(usize resource, const std::shared_ptr<resource::HostTexture>& copy) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   deferred.wrote.try_emplace(resource, copy);
 }
 
 void HostList::defer_write(u8* dst, queue::Written what, usize bytes) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   deferred.writes.push_back(host::DeferredWrite{reinterpret_cast<usize>(dst), what, bytes});
 }
 
 void HostList::end_at_write() const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   deferred.ends_at_write = true;
 }
 
@@ -200,7 +200,7 @@ bool HostList::ends_at_write() const {
 }
 
 bool HostList::note_open_use(const std::shared_ptr<bufobj::Object>& object) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   for (const auto& o : deferred.open_uses) {
     if (o.get() == object.get()) return false;
   }
@@ -218,14 +218,14 @@ bool HostList::hold_copy(const std::shared_ptr<shadow::Shadow>& copy) const {
   // (A copy is its own line of memory at least: the bits above 6.)
   std::atomic<usize>& lately = held_lately[(at >> 6) % kHeldLately];
   if (lately.load(std::memory_order_relaxed) == at) return false;
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   const bool first = deferred.copies_held.try_emplace(at, copy).second;
   lately.store(at, std::memory_order_relaxed);
   return first;
 }
 
 void HostList::keep(IUnknown* object) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   // Once per list: a pipeline and its root signature are named at every change of pipeline, and one hold keeps them.
   if (deferred.kept_ids.insert(reinterpret_cast<usize>(object)).second) {
     host::defer_calls().add_ref(object);
@@ -234,22 +234,22 @@ void HostList::keep(IUnknown* object) const {
 }
 
 bool HostList::first(usize id) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   return deferred.kept_ids.insert(id).second;
 }
 
 void HostList::hold(std::shared_ptr<void> thing) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   deferred.held.push_back(std::move(thing));
 }
 
 bool HostList::first_use(usize key) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   return deferred.textures.insert(key).second;
 }
 
 void HostList::defer(std::move_only_function<void()> work) const {
-  std::lock_guard lock(deferred_mu);
+  OwnerLock lock(*this, deferred_mu);
   push(deferred.copies, host::Step::Kind::Run, 0, 0, 0);
   deferred.copies.back().work = std::move(work);
   deferred.refreshed.clear();

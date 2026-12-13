@@ -300,7 +300,7 @@ std::optional<ScratchPlace> HostList::scratch_view(u64 len) const { return scrat
 std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place) const {
   const host::ScratchCalls& c = scratch_calls();
   if (!c.host_present()) return std::nullopt;
-  std::lock_guard lock(scratch_mu);
+  OwnerLock lock(*this, scratch_mu);
   host::Scratch& s = scratch_;
   len = next_multiple_of(len > 1 ? len : 1, 256);
   if (len > host::kScratchChunk) {
@@ -310,7 +310,7 @@ std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place) const {
     const u64 gpu = c.gpu_address(b->buffer);
     ScratchPlace out{place ? b->buffer : nullptr, 0, gpu, b->data};
     {
-      std::lock_guard held(deferred_mu);
+      OwnerLock held(*this, deferred_mu);
       deferred.hold_upload(b->buffer, len);
     }
     return out;
