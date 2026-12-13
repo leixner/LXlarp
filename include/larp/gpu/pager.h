@@ -184,8 +184,15 @@ inline constexpr u64 kBurstGuard = u64{256} << 20;
   if (own <= budget) return 0;
   return own - budget < allowance ? own : budget + allowance;
 }
+// Spare already excludes the card margin and the texture heap reserve.
+// Cap the total burst (not each request) at the remaining whole pages.
+constexpr u64 burst_allowance(u64 spare, u64 reserve, bool adaptive) noexcept {
+  if (spare <= kBurstGuard) return 0;
+  const u64 safe = (spare - kBurstGuard) & ~u64{0xffff};
+  return safe >= reserve ? reserve : (adaptive ? safe : 0);
+}
 struct StreamOptions {
-  bool wide = false, large = false, raised = false, multi = false;
+  bool wide = false, large = false, raised = false, adaptive = false;
 };
 [[nodiscard]] constexpr u64 raised_pool(u64 base, u64 own, u64 process, u64 physical, u64 spare, u64 reserve) noexcept {
   constexpr u64 target = u64{2800} << 20;

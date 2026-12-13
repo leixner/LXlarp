@@ -158,6 +158,8 @@ class TestLanes {
   // An unsubmitted read of `source_size` bytes from a file (no destination).
   void push(u64 id, u32 source_size, u64 options = 0, u64 tag = 0);
   // An unsubmitted status entry of a status array the factory made.
+  // Mark the current front as a delayed mip without a real GPU destination.
+  void delay_mip(u64 id);
   void push_status(u64 id, void* array, u32 index);
   void submit(u64 id);
   void push_read(u64 id, u32 source_size) {

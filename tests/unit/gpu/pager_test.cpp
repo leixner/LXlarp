@@ -472,7 +472,7 @@ TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
     pg::PagerHooks hooks;
     hooks.host_adapter_memory = [] { return u64{8} << 30; };
     pg::set_pager_hooks(hooks);
-    pd::set_stream_options_for_tests(reuse, false, {false, false, false, true});
+    pd::set_stream_options_for_tests(reuse, false);
     g_title.budget = 3000 * kMib;
     pg::install(where(), in_flight, std::nullopt);
     pg::open(a.base, a.len);
@@ -482,16 +482,6 @@ TEST(gpu_pager_full_pool_reuses_only_compatible_free_slots) {
     g_title.used = initial;
     Map first(1, 0, {4096}), rest(1, 0, {15 * 4096}), other(0, 1, {4096});
     REQUIRE(pg::alloc_map(first.bytes));
-    Map mixed(1, 1, {4096, 4096}), pair(2, 0, {4096, 2 * 4096});
-    CHECK(!pg::alloc_map(mixed.bytes));
-    CHECK(mixed.at(0) == 0 && mixed.at(1) == 0 && mixed.base() == 0);
-    CHECK(pg::alloc_map(pair.bytes) == reuse);
-    if (reuse) {
-      CHECK(pair.base() == first.base() + 4096 && pair.at(1) == first.base() + 8192);
-      CHECK(g_title.used == g_title.budget && pd::committed_bytes() == kPage);
-      pg::free_map(pair.bytes);
-    }
-    g_title.starved = 0;
     CHECK(pg::alloc_map(rest.bytes) == reuse);
     CHECK(g_title.used == g_title.budget && pd::committed_bytes() == kPage);
     if (reuse) {
@@ -549,6 +539,50 @@ TEST(gpu_pager_raised_pool_requires_capacity_and_spare) {
   CHECK(pd::raised_pool(base, own, process, 7000 * kMib, spare, reserve) == base);
   CHECK(pd::raised_pool(base, 2700 * kMib, process, physical, spare, reserve) == base);
   CHECK(pd::raised_pool(0, own, process, physical, spare, reserve) == 0);
+}
+
+TEST(gpu_pager_partial_reserve_is_a_total_limit_across_requests) {
+  const auto saved = gpu::cardmem::cardmem_hooks();
+  gpu::cardmem::CardmemHooks card;
+  card.host_initialized = [] { return true; };
+  card.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {u64{7} << 30, u64{4} << 30, 0, 0};
+    return true;
+  };
+  gpu::cardmem::set_cardmem_hooks(card);
+  gpu::cardmem::detail::reset();
+  Arena a(256, 0);
+  REQUIRE(a.base != 0);
+  pd::reset();
+  pg::PagerHooks hooks;
+  hooks.host_adapter_memory = [] { return u64{8} << 30; };
+  pg::set_pager_hooks(hooks);
+  pd::set_stream_options_for_tests(false, true, {true, true, true, true});
+  const u64 base = 2800 * kMib;
+  g_title.budget = 3000 * kMib;
+  pg::install(where(), in_flight, std::nullopt);
+  pg::open(a.base, a.len);
+  pd::set_stream_options_for_tests(std::nullopt, std::nullopt);
+  CHECK(g_title.budget == base);
+  constexpr u64 cap = 128 * kMib, guard = pd::kBurstGuard;
+  CHECK(pd::burst_allowance(0, cap, true) == 0);
+  CHECK(pd::burst_allowance(guard + kPage - 1, cap, true) == 0);
+  CHECK(pd::burst_allowance(guard + 3 * kPage - 1, cap, true) == 2 * kPage);
+  CHECK(pd::burst_allowance(guard + cap - 1, cap, false) == 0);
+  CHECK(pd::burst_allowance(guard + cap, cap, false) == cap);
+  CHECK(pd::burst_allowance(~u64{0}, cap, true) == cap);
+  g_title.used = base;
+  pg::stream_headroom(guard + 8 * kMib + kPage - 1);
+  Map first(1, 0, {8 * kMib}), more(1, 0, {kPage});
+  const bool ok = pg::alloc_map(first.bytes);
+  CHECK(ok && g_title.used == base + 8 * kMib);
+  CHECK(!pg::alloc_map(more.bytes));
+  pg::stream_headroom(0);
+  CHECK(!pg::alloc_map(more.bytes));
+  if (ok) pg::free_map(first.bytes);
+  CHECK(g_title.used == base && pd::breaches() == 0);
+  gpu::cardmem::set_cardmem_hooks(saved);
+  gpu::cardmem::detail::reset();
 }
 
 TEST(gpu_pager_expanded_streaming_preserves_charge_and_headroom_limits) {

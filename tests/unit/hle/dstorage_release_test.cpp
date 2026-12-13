@@ -142,6 +142,53 @@ TEST(dstorage_the_queue_table_has_room_after_its_last_method) {
   }
 }
 
+TEST(dstorage_delayed_mips_borrow_one_same_class_start_only_when_they_fit) {
+  dd::TestLanes lanes(1024);
+  lanes.add_lane(1, 0, 64);
+  lanes.add_lane(2, 0, 64);
+  for (int i = 0; i < 5; ++i) lanes.push_read(1, 16);
+  lanes.push_read(2, 128);
+  lanes.push_read(2, 128);
+  lanes.delay_mip(2);
+  const auto promoted = lanes.start();
+  REQUIRE(promoted && promoted->lane == 2);
+  lanes.delay_mip(2);
+  for (int i = 0; i < 3; ++i) {
+    const auto normal = lanes.start();
+    REQUIRE(normal && normal->lane == 1);
+    lanes.finish(normal->handle);
+  }
+  lanes.finish(promoted->handle);
+  const auto next = lanes.start();
+  REQUIRE(next && next->lane == 2);
+  lanes.finish(next->handle);
+  dd::TestLanes limited(64);
+  limited.add_lane(1, 0, 8);
+  limited.add_lane(2, 0, 8);
+  limited.push_read(1, 16);
+  limited.push_read(1, 64);
+  limited.push_read(2, 16);
+  const auto held = limited.start();
+  REQUIRE(held && held->lane == 1);
+  limited.delay_mip(1);
+  const auto small = limited.start();
+  REQUIRE(small && small->lane == 2);
+  limited.finish(small->handle);
+  limited.finish(held->handle);
+  const auto large = limited.start();
+  REQUIRE(large && large->lane == 1);
+  limited.finish(large->handle);
+  dd::TestLanes priority(1024);
+  priority.add_lane(1, -1, 8);
+  priority.add_lane(2, 1, 8);
+  priority.push_read(1, 16);
+  priority.push_read(2, 16);
+  priority.delay_mip(2);
+  const auto selected = priority.start();
+  REQUIRE(selected && selected->lane == 1);
+  priority.finish(selected->handle);
+}
+
 TEST(dstorage_the_staging_gate_charges_plain_files_and_the_overlapping_decode_buffers) {
   ds::Request base{};
   base.destination_size = 64 << 20;

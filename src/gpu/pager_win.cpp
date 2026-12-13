@@ -57,15 +57,17 @@ std::atomic<int> g_small_reserve_for_tests{-1};
 
 // Published by open before any hand-outs. The optional burst applies only
 // to an automatically lowered pool, never to a user-specified limit.
-bool g_reuse_slots = false, g_multi_slots = false;
-std::atomic<u64> g_multi_hits{0}, g_too_large{0}, g_no_spare{0}, g_cap_hit{0};
+bool g_reuse_slots = false;
+std::atomic<bool> g_adaptive{false};
+std::atomic<u64> g_partial_hits{0}, g_too_large{0}, g_no_spare{0}, g_cap_hit{0};
 std::atomic<u64> g_burst_ceiling{0};
 std::optional<bool> g_test_reuse, g_test_burst;
 StreamOptions g_test_options;
 std::atomic<u64> g_spare{0}, g_reserve{kBurstBytes};
 u64 g_max_map = kBurstMaxMap;
-bool burst_room() {
-  return g_spare.load(std::memory_order_relaxed) >= g_reserve.load(std::memory_order_relaxed) + kBurstGuard;
+u64 available_burst() {
+  return burst_allowance(g_spare.load(std::memory_order_relaxed), g_reserve.load(std::memory_order_relaxed),
+                         g_adaptive.load(std::memory_order_relaxed));
 }
 std::atomic<u64> g_reuse_hits{0};
 // Count by the map estimate used for admission. Fold into the existing
@@ -561,7 +563,7 @@ void lower_budget() {
   const u64 process = figures ? figures->budget : 0;
   const auto options = g_test_burst.has_value() ? g_test_options :
       StreamOptions{requested("LARP_STREAM_MAP_8M"), requested("LARP_STREAM_RESERVE_128M"),
-                    requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_MULTI")};
+                    requested("LARP_STREAM_POOL_2800M"), requested("LARP_STREAM_ADAPTIVE")};
   g_max_map = options.wide ? (u64{8} << 20) : kBurstMaxMap;
   const u64 reserve = options.large ? (u64{128} << 20) : kBurstBytes;
   g_reserve.store(reserve, std::memory_order_relaxed);
@@ -598,7 +600,7 @@ void lower_budget() {
   const u64 reserve_ceiling = small_reserve_on() ? small_reserve_native_ceiling(from, own, process) : 0;
   g_native_budget.store(reserve_ceiling, std::memory_order_relaxed);
   // Keep the title's original and explicitly requested policies intact.
-  g_multi_slots = options.multi;
+  g_adaptive.store(options.adaptive, std::memory_order_relaxed);
   g_reuse_slots = from == kBudgetAuto && g_test_reuse.value_or(requested("LARP_STREAM_REUSE_SLOTS"));
   const bool burst = from == kBudgetAuto && process && g_test_burst.value_or(requested("LARP_STREAM_BURST"));
   const u64 ceiling = burst ? burst_ceiling(asked, own, reserve) : 0;
@@ -818,7 +820,7 @@ void reset() {
   g_native_budget.store(0, std::memory_order_relaxed);
   g_burst_ceiling = 0;
   g_reuse_slots = false;
-  g_multi_hits = g_too_large = g_no_spare = g_cap_hit = 0;
+  g_partial_hits = g_too_large = g_no_spare = g_cap_hit = 0;
   g_reuse_hits.store(0, std::memory_order_relaxed);
   for (auto& bin : g_budget_bins) bin.store(0, std::memory_order_relaxed);
   for (auto& bin : g_burst_bins) bin.store(0, std::memory_order_relaxed);
@@ -1026,42 +1028,27 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
   const u64 total = block_bytes + u64{(slot_bytes + 0xFFFF) & 0xFFFF'0000u};
   const u64 used = t.used(), budget = t.budget();
   const u64 ceiling = g_burst_ceiling.load(std::memory_order_relaxed);
-  const bool burst = ceiling > budget && total <= g_max_map && burst_room();
+  const u64 allowance = ceiling > budget && total <= g_max_map ? available_burst() : 0;
+  const bool burst = allowance != 0;
   const u64 native = g_native_budget.load(std::memory_order_relaxed);
-  u64 limit = burst ? burst_ceiling(budget, ceiling, g_reserve.load(std::memory_order_relaxed)) : budget_limit_for(total, budget, native);
+  u64 limit = burst ? burst_ceiling(budget, ceiling, allowance) : budget_limit_for(total, budget, native);
   // A mixed CPU/GPU map may actually need more pages than its estimate.
   // Limit its real charge too, without restricting space in the normal pool.
   if (burst && used < limit && limit - used > g_max_map)
     limit = std::max(budget, used + g_max_map);
   if (!allows_handout(used, total, total, limit, 0)) {
-    // Already charged slots only. Publish the addresses together, or
-    // restore the runs in reverse order without modifying the caller's map.
-    constexpr usize max_chunks = 8;
-    if (g_reuse_slots && count && count <= (g_multi_slots ? max_chunks : 1) && !block_bytes) {
+    // A single small chunk can fit in a page already charged to this
+    // pool. Never commit a page on this path. Keep class and run checks.
+    if (g_reuse_slots && count == 1 && size(0) < kBig) {
+      const bool gpu = virtuals == 0;
       const std::lock_guard guard(g_state_mu);
       if (g_state) {
-        std::array<usize, max_chunks> addresses;
-        usize filled = 0;
-        for (; filled < count; ++filled) {
-          const u32 n = slots_for(size(filled));
-          if (!n || n > 15) break;
-          const auto at = g_state->existing_slots(n, filled >= virtuals);
-          if (!at) break;
-          addresses[filled] = *at;
-        }
-        if (filled == count) {
-          for (usize i = 0; i < count; ++i) {
-            set_field(map, i, 1, addresses[i]);
-            add(i >= virtuals ? kSlotsGpu : kSlotsCpu, 1);
-          }
+        if (const auto at = g_state->existing_slots(slots_for(size(0)), gpu)) {
+          set_field(map, 0, 1, *at);
           std::memcpy(map + 8, map + 24, 8);
+          add(gpu ? kSlotsGpu : kSlotsCpu, 1);
           g_reuse_hits.fetch_add(1, std::memory_order_relaxed);
-          if (count > 1) g_multi_hits.fetch_add(1, std::memory_order_relaxed);
           return true;
-        }
-        while (filled) {
-          --filled;
-          (void)g_state->unslot(t, addresses[filled], slots_for(size(filled)), "returning a partial slot group");
         }
       }
     }
@@ -1120,7 +1107,11 @@ bool alloc_map_in(u8* map, std::optional<detail::RefusalKind>& refused) {
     }
   }
   t.peak();
-  if (burst && t.used() > budget) g_burst_bins[map_bin(total)].fetch_add(1, std::memory_order_relaxed);
+  if (burst && t.used() > budget) {
+    g_burst_bins[map_bin(total)].fetch_add(1, std::memory_order_relaxed);
+    if (allowance < g_reserve.load(std::memory_order_relaxed))
+      g_partial_hits.fetch_add(1, std::memory_order_relaxed);
+  }
   // The title's map takes its first chunk's address as its base (whatever
   // +24 holds when the map is empty).
   std::memcpy(map + 8, map + 24, 8);
@@ -1212,14 +1203,14 @@ void line(f64 frames) {
     const auto ns = g_park_ns.exchange(0, std::memory_order_relaxed);
     const auto& r = sizes.refused;
     const auto& b = sizes.burst;
-    const auto multi = g_multi_hits.exchange(0, std::memory_order_relaxed);
+    const auto partial = g_partial_hits.exchange(0, std::memory_order_relaxed);
     const auto large = g_too_large.exchange(0, std::memory_order_relaxed);
     const auto spare = g_no_spare.exchange(0, std::memory_order_relaxed);
     const auto cap = g_cap_hit.exchange(0, std::memory_order_relaxed);
-    if (multi || large || spare || cap)
+    if (partial || large || spare || cap || sizes.burst_total)
       log_text(Level::Info, kModule,
-               std::format("pager admission: multi_reused={} over_map={} guard_blocked={} cap_blocked={}",
-                           multi, large, spare, cap));
+               std::format("pager admission: partial_admitted={} over_map={} guard_blocked={} cap_blocked={} spare_kib={} allowance_kib={}",
+                           partial, large, spare, cap, g_spare.load(std::memory_order_relaxed) >> 10, available_burst() >> 10));
     if (n[kRefusedBudget] || sizes.burst_total)
       log_text(Level::Info, kModule,
                std::format("pager map sizes KiB (<=256,<=512,<=1024,<=2048,<=4096,<=8192,>8192): "
@@ -1231,7 +1222,7 @@ void line(f64 frames) {
                          frames, n[kRefusedBudget], n[kRefusedRoom], parks, wakes, static_cast<f64>(ns) / 1e6,
                          g_reuse_hits.exchange(0, std::memory_order_relaxed),
                          sizes.burst_total,
-                         g_burst_ceiling.load(std::memory_order_relaxed) != 0 && burst_room()));
+                         g_burst_ceiling.load(std::memory_order_relaxed) != 0 && available_burst() != 0));
   }
   std::optional<std::pair<Refused, std::optional<SteadyClock::duration>>> said;
   if (must_note(refused, g_refusals_held.load(std::memory_order_relaxed))) {

@@ -1,6 +1,7 @@
 #include "larp/gpu/mips.h"
 #include "larp/core/mip_io.h"
 #include <iterator>
+#include <array>
 
 #include <windows.h>
 #include <chrono>
@@ -457,7 +458,26 @@ struct InFlightMip {
   MipClock::time_point start, sent;
   bool replacement;
 };
+// Bounded, direct-mapped sample keyed by archive path hash and file index.
+// A collision can replace an observation, never attribute it to another ID.
+// View creation and CPU exchange do not imply that a pixel was displayed.
+struct TextureTrace {
+  Content id{};
+  u32 width = 0, height = 0, coarsest = 0, finest = 0, last = 0;
+  u32 shown = ~u32{0}, view = ~u32{0};
+  u32 requests = 0, hits = 0, views = 0;
+  bool dirty = false;
+};
+using TextureSamples = std::array<TextureTrace, 128>;
+bool identity_trace() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("LARP_MIP_IDS");
+    return v && std::strcmp(v, "1") == 0;
+  }();
+  return enabled;
+}
 struct Mips {
+  TextureSamples samples{};
   std::deque<InFlightMip> flights;
   u64 sample_index[2]{};
   std::vector<Slot> slots;
@@ -468,6 +488,21 @@ struct Mips {
 };
 
 std::mutex g_mu;
+// Called under g_mu. Only large textures observed at coarse levels enter
+// the sample. Follow future changes including promotions on new handles.
+TextureTrace* texture_sample(Mips& m, const Range& range, u32 width = 0, u32 height = 0) {
+  if (!identity_trace() || !range.content || range.cpu_read) return nullptr;
+  const Content id = *range.content;
+  auto& t = m.samples[(id.path ^ (id.index * 2654435761u)) % m.samples.size()];
+  if (t.width && t.id == id) return &t;
+  if (range.first < 3 || !width || std::max(width, height) < 1024 || t.dirty) return nullptr;
+  t = TextureTrace{};
+  t.id = id;
+  t.width = width;
+  t.height = height;
+  t.finest = t.coarsest = range.first;
+  return &t;
+}
 bool mip_stats_on() {
   static const bool enabled = [] {
     const char* const v = std::getenv("LARP_MIP_STATS");
@@ -672,6 +707,14 @@ void open_change(Store& store, Record& r, u32 first, std::pair<u32, u32> fresh) 
   c.name = name;
   c.found = found;
   if (mip_stats_on()) {
+    if (auto* sample = texture_sample(mips_locked(), r.range)) {
+      sample->dirty = true;
+      ++sample->requests;
+      sample->hits += found;
+      sample->last = first;
+      sample->coarsest = std::max(sample->coarsest, first);
+      sample->finest = std::min(sample->finest, first);
+    }
     if (c.id == 0) {
       if (replacing) {
         c.promotion = {start, true};
@@ -910,6 +953,10 @@ void exchange(u64 handle, const Record& r, u32 first, std::shared_ptr<const Shap
               std::vector<Op> ops, Promotion promotion) {
   Op shows;
   shows.promotion = promotion;
+  if (auto* sample = texture_sample(mips_locked(), r.range)) {
+    sample->shown = first;
+    sample->dirty = true;
+  }
   shows.kind = Op::Kind::Shows;
   shows.handle = handle;
   shows.into = hosted;
@@ -1280,6 +1327,8 @@ u64 hand_out(const Range& range) {
   const u32 levels = full ? full->layout.desc.mips : 0;
   const std::lock_guard lock(g_mu);
   Mips& m = mips_locked();
+  if (full && mip_stats_on())
+    (void)texture_sample(m, range, full->layout.desc.width, full->layout.desc.height);
   open_change(m.store, rec, range.first, {range.first, std::max(levels, range.first)});
   return insert(m, std::move(rec));
 }
@@ -1429,6 +1478,11 @@ void view_of(const std::array<u32, 14>& resource, const std::array<u32, 16>& des
       }
       // Levels below those shown that a change still on its way brings: the
       // title swapped them in before their reads landed.
+      if (auto* sample = texture_sample(mips_locked(), r->range)) {
+        sample->view = first;
+        ++sample->views;
+        sample->dirty = true;
+      }
       const bool finer = r->shown && first < r->shown->first;
       const bool pending = finer && std::any_of(r->changes.begin(), r->changes.end(),
                                                 [&](const Change& c) { return c.first <= first; });
@@ -2060,10 +2114,19 @@ u64 given_up_bytes() noexcept { return g_given_up.load(std::memory_order_relaxed
 void line(f64 /*frames*/) {
   if (mip_stats_on()) {
     MipStats s;
+    TextureSamples samples;
+    usize changed = 0;
     {
       const std::unique_lock lock(g_mu, std::try_to_lock);
       if (lock.owns_lock()) {
         s = g_stats;
+        if (identity_trace()) {
+          for (auto& sample : mips_locked().samples) {
+            if (!sample.dirty) continue;
+            samples[changed++] = sample;
+            sample.dirty = false;
+          }
+        }
         auto& store = mips_locked().store;
         s.rescued = std::exchange(store.rescued, 0);
         s.evictions = std::exchange(store.evictions, 0);
@@ -2071,6 +2134,21 @@ void line(f64 /*frames*/) {
         s.reuses = std::exchange(store.reuses, 0);
         s.hot_hits = std::exchange(store.hot_hits, 0);
         g_stats = {};
+      }
+    }
+    // Publish packed records outside g_mu. Levels are cumulative per
+    // sampled identity, -1 means no exchange or view observed yet.
+    if (changed) {
+      std::string packed;
+      for (usize i = 0; i < changed; ++i) {
+        const auto& t = samples[i];
+        packed += fmt(" %08x/%u:%ux%u,%u,%u,%u,%d,%d,%u,%u,%u", t.id.path, t.id.index,
+                      t.width, t.height, t.coarsest, t.finest, t.last, static_cast<int>(t.shown),
+                      static_cast<int>(t.view), t.requests, t.hits, t.views);
+        if ((i + 1) % 12 == 0 || i + 1 == changed) {
+          log_text(Level::Info, kModule, "mip ids:" + packed);
+          packed.clear();
+        }
       }
     }
     if (s.replacements || s.evictions || s.reuses || s.lost)

@@ -244,13 +244,15 @@ struct Read {
   // perf::stamp() at the title's submit (0 without LARP_PERF_LOG).
   u64 submitted = 0;
   mip_io::Clock::time_point queued{};
+  mip_io::Clock::time_point mip_since{};
   Read(const Request& r, std::optional<MipDestination> d) : request(r), into(d) {}
-  Read(Read&& o) noexcept : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted), queued(o.queued) {}
+  Read(Read&& o) noexcept : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted), queued(o.queued), mip_since(o.mip_since) {}
   Read& operator=(Read&& o) noexcept {
     request = o.request;
     std::swap(into, o.into);
     submitted = o.submitted;
     queued = o.queued;
+    mip_since = o.mip_since;
     return *this;
   }
   ~Read() {
@@ -363,6 +365,10 @@ struct Job {
 
 struct Lanes {
   u64 mip_reads = 0;
+  bool fair = false;
+  u32 cooldown[3]{};
+  u64 boosts = 0, staging_blocks = 0, bypasses_total = 0, starts = 0;
+  usize workers = 0;
   std::unordered_map<u64, Lane> lanes;
   // The address destinations of every read held, unsubmitted to running.
   Destinations destinations;
@@ -416,15 +422,42 @@ struct Lanes {
     if (!best) return std::nullopt;
 
     u64 id;
+    const usize selected_class = std::get<1>(*best);
+    bool boosted = false;
     if (fits(winner_staging)) {
       if (blocked && blocked->seq == winner_seq) blocked.reset();
       id = winner_id;
+      // Preserve class arbitration, FIFO within a lane and blocked winners.
+      // Lend at most one start in four to an overdue mip in the same class.
+      // Limit the virtual-time lead and charge its full byte cost below.
+      if (fair && !blocked && !cooldown[selected_class] && lanes.size() > 1 &&
+          lanes.at(id).reads.front().second.mip_since == mip_io::Clock::time_point{}) {
+        auto oldest = mip_io::Clock::time_point::max();
+        for (const auto& [other, candidate] : lanes) {
+          if (candidate.klass != selected_class || candidate.reads.empty() || other == winner_id) continue;
+          const auto& front = candidate.reads.front().second;
+          if (front.mip_since == mip_io::Clock::time_point{} || front.mip_since >= oldest ||
+              candidate.clock - std::get<2>(*best) > (u64{256} << 10) ||
+              front.request.destination_size > (u64{256} << 10) ||
+              front.request.source_size > (u64{256} << 10) || !fits(detail::staging_bytes(front.request))) continue;
+          oldest = front.mip_since;
+          id = other;
+        }
+        if (id != winner_id && mip_io::Clock::now() - oldest >= std::chrono::milliseconds(4)) {
+          boosted = true;
+          ++boosts;
+          cooldown[selected_class] = 3;
+        } else {
+          id = winner_id;
+        }
+      }
     } else {
       // The bypasses counted stay if another blocked leader takes over while
       // staging is held, so alternating leaders cannot starve.
       const usize bypasses = blocked ? blocked->bypasses : 0;
       if (!blocked || blocked->seq != winner_seq) blocked = BlockedWinner{winner_id, winner_seq, bypasses};
       if (bypasses >= detail::kMaxHolBypass) {
+        ++staging_blocks;
         starved = true;
         return std::nullopt;
       }
@@ -441,9 +474,11 @@ struct Lanes {
         }
       }
       if (!bypass) {
+        ++staging_blocks;
         starved = true;
         return std::nullopt;
       }
+      ++bypasses_total;
       ++blocked->bypasses;
       id = bypass_id;
     }
@@ -457,7 +492,11 @@ struct Lanes {
     const u64 size = std::max<u64>(std::max(read.request.destination_size, read.request.source_size), 1);
     now = clock[klass];
     clock[klass] += size * kCost[klass];
-    lane_now[klass] = lane.clock;
+    if (!boosted) {
+      lane_now[klass] = lane.clock;
+      if (cooldown[klass]) --cooldown[klass];
+    }
+    ++starts;
     lane.clock += size;
     Job job{id, seq, read.request, std::exchange(read.into, std::nullopt), staging_need, read.submitted, perf::stamp(), read.queued};
     return job;
@@ -493,6 +532,7 @@ struct Lanes {
     if (lane.reads.empty()) lane.clock = std::max(lane.clock, lane_now[klass]);
     // Emptied in place: the list keeps its room for the next batch.
     const u64 submitted = perf::stamp();
+    const auto batch_time = fair ? mip_io::Clock::now() : mip_io::Clock::time_point{};
     for (Command& c : lane.unsubmitted) {
       const u64 seq = next_seq++;
       if (auto* r = std::get_if<Read>(&c)) {
@@ -501,8 +541,10 @@ struct Lanes {
           const char* v = std::getenv("LARP_MIP_IO");
           return v && std::string_view(v) == "1";
         }();
-        if (trace && r->into && r->into->kind == MipDestination::Kind::Buffer && (mip_reads++ % 16) == 0)
-          r->queued = mip_io::Clock::now();
+        if (r->into && r->into->kind == MipDestination::Kind::Buffer) {
+          r->mip_since = batch_time;
+          if (trace && (mip_reads++ % 16) == 0) r->queued = mip_io::Clock::now();
+        }
         lane.reads.emplace_back(seq, std::move(*r));
       } else
         lane.statuses.emplace_back(seq, std::move(std::get<Status>(c)));
@@ -516,6 +558,7 @@ struct Lanes {
 struct Scheduler {
   std::mutex mu;
   Lanes lanes;
+  u64 samples = 0;
   // Requests to start, or staging space freed.
   std::condition_variable work;
   // A request finished (for full queues and close).
@@ -534,6 +577,7 @@ Scheduler* scheduler() {
   static Scheduler* const s = [] {
     auto* sch = new Scheduler;  // lives until exit: workers wait on it
     sch->lanes.staging = staging_override().value_or(kStaging);
+    sch->lanes.fair = env_number({"LARP_DSTORAGE_MIP_FAIR"}) == 1;
     const usize parallelism = std::max<usize>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), 1);
     // Without `LARP_DSTORAGE_WORKERS` the workers share the machine's memory
     // with the host's pipeline compiles: bounded by the installed memory
@@ -559,6 +603,10 @@ Scheduler* scheduler() {
       SetThreadDescription(t, name.c_str());
       CloseHandle(t);
       ++started;
+    }
+    {
+      std::lock_guard lock(sch->mu);
+      sch->lanes.workers = started;
     }
     LARP_LOG(Debug, "dstorage", "dstorage: workers", log_arg("workers", started));
     return started > 0 ? sch : nullptr;
@@ -913,8 +961,30 @@ void work(Scheduler* s) {
       s->work.wait(lock);
       continue;
     }
-    lock.unlock();
     const bool sample = job->queued != mip_io::Clock::time_point{};
+    // Sample queue depth and worker occupancy under the existing scheduler
+    // lock. Format only after unlocking. Counts span successive reports.
+    struct Snapshot {
+      usize running = 0, queued = 0, workers = 0;
+      u64 starts = 0, boosts = 0, blocks = 0, bypasses = 0, staged = 0, capacity = 0;
+    };
+    Snapshot snap;
+    const bool report = sample && (++s->samples % 64 == 1);
+    if (report) {
+      auto& lanes = s->lanes;
+      for (const auto& entry : lanes.lanes) {
+        snap.running += entry.second.running.size();
+        snap.queued += entry.second.reads.size();
+      }
+      snap.workers = lanes.workers;
+      snap.starts = std::exchange(lanes.starts, 0);
+      snap.boosts = std::exchange(lanes.boosts, 0);
+      snap.blocks = std::exchange(lanes.staging_blocks, 0);
+      snap.bypasses = std::exchange(lanes.bypasses_total, 0);
+      snap.staged = lanes.staged;
+      snap.capacity = lanes.staging;
+    }
+    lock.unlock();
     mip_io::Sample io;
     const auto started = sample ? mip_io::Clock::now() : mip_io::Clock::time_point{};
     if (sample) mip_io::current = &io;
@@ -939,6 +1009,11 @@ void work(Scheduler* s) {
       report_mip_io(io, Ms(started - job->queued).count(), Ms(mip_io::Clock::now() - job->queued).count(),
                     result.has_value());
     }
+    if (report)
+      log_text(Level::Info, "dstorage",
+               std::format("storage dispatch: workers={} running={} pending={} staged_kib={} capacity_kib={} "
+                           "starts={} boosted={} blocked={} bypassed={}", snap.workers, snap.running, snap.queued,
+                           snap.staged >> 10, snap.capacity >> 10, snap.starts, snap.boosts, snap.blocks, snap.bypasses));
     lock.lock();
     s->lanes.finish(*job, result ? std::nullopt : std::optional<Hresult>(result.error()));
     if (std::exchange(s->lanes.starved, false)) s->work.notify_all();
@@ -1197,6 +1272,10 @@ void TestLanes::push(u64 id, u32 source_size, u64 options, u64 tag) {
   r.source_size = source_size;
   r.tag = tag;
   impl_->lanes.lanes.at(id).unsubmitted.emplace_back(std::in_place_type<Read>, r, std::nullopt);
+}
+void TestLanes::delay_mip(u64 id) {
+  impl_->lanes.fair = true;
+  impl_->lanes.lanes.at(id).reads.front().second.mip_since = mip_io::Clock::now() - std::chrono::seconds(1);
 }
 void TestLanes::push_status(u64 id, void* array, u32 index) {
   auto* a = static_cast<Array*>(array);
