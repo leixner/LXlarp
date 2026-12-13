@@ -300,14 +300,6 @@ inline std::optional<Content> watch_id(std::string_view value) noexcept {
   return id;
 }
 
-// A recently demoted mip may outlive a cold neighbour of at least its size.
-// Zero means no grace period, including ordinary handle destruction.
-constexpr bool mip_grace(u64 until, u64 frame, u32 first, u64 bytes, u32 next_hits, u64 next_bytes,
-                         u64 next_until) noexcept {
-  return until && frame <= until && first <= 2 && bytes && bytes <= (u64{1} << 20) &&
-         !next_hits && next_bytes >= bytes && (!next_until || next_until < frame);
-}
-
 // Track actual changes on one handle. Equal targets must not reset its clock.
 struct MipHistory {
   u64 changed_at = 0;

@@ -1,3 +1,4 @@
+#include "larp/gpu/sync_trace.h"
 #include "larp/gpu/framewaits.h"
 
 #include <windows.h>
@@ -176,6 +177,21 @@ void present_interval(u64 before, u64 at) {
   std::array<u64, kCalls> calls{};
   for (usize i = 0; i < kCalls; ++i) calls[i] = g_call_us[i].exchange(0, kRelaxed);
   const auto duration = detail::submit_gap_us(before, at);
+  if (sync_trace::enabled()) {
+    using enum sync_trace::Phase;
+    const auto capacity = sync_trace::take(Capacity);
+    const auto drain = sync_trace::take(Drain);
+    const auto worker = sync_trace::take(Worker);
+    const auto fence_wait = sync_trace::take(Fence);
+    const auto landing = sync_trace::take(Landing);
+    const auto make = sync_trace::take(PipelineMake);
+    const auto pipeline_wait = sync_trace::take(PipelineWait);
+    if (duration >= 120000)
+      log_text(Level::Info, kModule,
+               std::format("submit sync: interval_us={} capacity_us={} drain_us={} worker_us={} fence_wait_us={} "
+                           "landing_us={} pipeline_make_us={} pipeline_wait_us={}",
+                           duration, capacity, drain, worker, fence_wait, landing, make, pipeline_wait));
+  }
   if (duration < 120000) return;
   log_text(Level::Info, kModule,
            std::format("submit activity: interval_us={} thread_cpu_us={} valid={} draw_mask={:x} execute_mask={:x}",

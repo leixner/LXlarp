@@ -235,8 +235,6 @@ struct Stored {
   bool second_chance = false;
   u8 hits = 0;
   bool protected_once = false;
-  bool grace_used = false;
-  u64 grace_until = 0;
   u64 since = 0;
   u64 bytes = 0;
 };
@@ -298,7 +296,6 @@ bool keep_fine() {
   return on;
 }
 struct Store {
-  u64 grace_skips = 0, grace_hits = 0;
   u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   std::map<Name, Stored> by_name;
   // The kept side, least recently kept first: by when, the name.
@@ -326,9 +323,6 @@ struct Store {
     if (s.hosted->unmade()) return nullptr;
     if (s.users == 0) {
       ++reuses;
-      if (s.grace_used && frame::current() <= s.grace_until) ++grace_hits;
-      s.grace_until = 0;
-      s.grace_used = false;
       if (s.hits < 2) ++s.hits;
       hot_hits += s.protected_once;
       s.protected_once = false;
@@ -353,13 +347,13 @@ struct Store {
       kept_bytes = kept_bytes > it->second.bytes ? kept_bytes - it->second.bytes : 0;
       sync_kept();
     }
-    by_name[name] = Stored{hosted, key, 1};
+    by_name[name] = Stored{hosted, key, 1, false, 0, false, 0, 0};
     return true;
   }
 
   // One user of `name`'s texture `hosted` lets it go. With none left it is
   // kept, if the host made it; else it leaves the store.
-  void release(const Name& name, const std::shared_ptr<Hosted>& hosted, bool demoted = false) {
+  void release(const Name& name, const std::shared_ptr<Hosted>& hosted) {
     const auto it = by_name.find(name);
     if (it == by_name.end() || it->second.hosted != hosted) return;
     Stored& s = it->second;
@@ -372,11 +366,6 @@ struct Store {
     }
     tick += 1;
     s.since = tick;
-    static const bool grace = [] {
-      const auto* v = std::getenv("LARP_MIP_HYSTERESIS");
-      return v && std::strcmp(v, "1") == 0;
-    }();
-    s.grace_until = grace && demoted ? frame::current() + 8 : 0;
     s.bytes = *bytes;
     kept[tick] = name;
     kept_bytes += *bytes;
@@ -430,23 +419,6 @@ struct Store {
     // A reused fine mip can skip one ordinary eviction. Never defer a
     // pressure eviction, a zero budget, or the only possible victim.
     while (limit == 0 || kept_bytes > limit) {
-      // Skip one victim in place. Never move a grace entry to the back
-      // of the queue, or change pressure trims or the cache byte cap.
-      if (limit && kept.size() > 1) {
-        auto oldest = by_name.find(kept.begin()->second);
-        if (oldest != by_name.end() && oldest->second.grace_until && !oldest->second.protected_once) {
-          const auto next = by_name.find(std::next(kept.begin())->second);
-          if (next != by_name.end() &&
-              mip_grace(oldest->second.grace_until, frame, oldest->first.first, oldest->second.bytes,
-                        next->second.hits, next->second.bytes, next->second.grace_until)) {
-            oldest->second.grace_used = true;
-            oldest->second.second_chance = false;
-            ++grace_skips;
-            if (!drop_oldest(frame, true)) break;
-            continue;
-          }
-        }
-      }
       if (limit && kept.size() > 1 && (keep_fine() || keep_hot() || keep_recent())) {
         auto it = by_name.find(kept.begin()->second);
         bool protect = false;
@@ -474,11 +446,10 @@ struct Store {
 
   // The least recently kept texture leaves the store: its bytes, none with
   // nothing kept.
-  std::optional<u64> drop_oldest(u64 frame, bool skip_first = false) {
-    if (kept.size() <= static_cast<usize>(skip_first)) return std::nullopt;
-    const auto victim = skip_first ? std::next(kept.begin()) : kept.begin();
-    const Name name = victim->second;
-    kept.erase(victim);
+  std::optional<u64> drop_oldest(u64 frame) {
+    if (kept.empty()) return std::nullopt;
+    const Name name = kept.begin()->second;
+    kept.erase(kept.begin());
     sync_kept();
     const auto it = by_name.find(name);
     if (it == by_name.end()) return std::nullopt;
@@ -605,7 +576,6 @@ struct MipStats {
   Latency paths[2]{};
   u64 turns = 0, rapid_finer = 0, rapid_coarser = 0, rapid_hits = 0, rapid_pending = 0;
   u64 replacements = 0, replacement_hits = 0, lost = 0;
-  u64 grace_skips = 0, grace_hits = 0;
   u64 hot_hits = 0, rescued = 0, evictions = 0, fine_evictions = 0, reuses = 0;
   u64 initial = 0, coarse = 0, finer = 0, to_zero = 0, coarser = 0, hits = 0, behind = 0;
   u64 queued = 0, incomplete = 0, slow = 0, pending_views = 0, unmatched_views = 0;
@@ -1087,7 +1057,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
     }
     exchange(handle, r, c.first, shape, hosted, {}, c.promotion);
     promotion_queued(c, true);
-    if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted, c.first > r.shown->first);
+    if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
     r.shown = Shown{c.first, shape, hosted};
     r.shown_name = c.name;
     r.shown_whole = true;
@@ -1156,7 +1126,7 @@ void complete(Store& store, u64 handle, Record& r, Change c) {
   promotion_queued(c, whole);
   std::optional<Name> indexed;
   if (c.name && whole && store.enter(*c.name, r.key, hosted)) indexed = c.name;
-  if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted, c.first > r.shown->first);
+  if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
   r.shown = Shown{c.first, shape, hosted};
   r.shown_name = indexed;
   r.shown_whole = whole;
@@ -2255,8 +2225,6 @@ void line(f64 /*frames*/) {
         s.evictions = std::exchange(store.evictions, 0);
         s.fine_evictions = std::exchange(store.fine_evictions, 0);
         s.reuses = std::exchange(store.reuses, 0);
-        s.grace_skips = std::exchange(store.grace_skips, 0);
-        s.grace_hits = std::exchange(store.grace_hits, 0);
         s.hot_hits = std::exchange(store.hot_hits, 0);
         g_stats = {};
       }
@@ -2283,8 +2251,6 @@ void line(f64 /*frames*/) {
         }
       }
     }
-    if (s.grace_skips || s.grace_hits)
-      log_text(Level::Info, kModule, fmt("mip grace: skipped=%llu reused=%llu", ull(s.grace_skips), ull(s.grace_hits)));
     if (s.finer || s.coarser)
       log_text(Level::Info, kModule,
                fmt("mip churn: turns=%llu rapid_finer=%llu rapid_coarser=%llu rapid_finer_cached=%llu rapid_pending=%llu",

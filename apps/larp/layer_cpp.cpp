@@ -232,7 +232,7 @@ void slotfree_defer(uint64_t slot) { gpu::slotfree::defer(slot); }
 void band_sample(bool eligible, bool advanced, bool wider, uint32_t band) noexcept {
   gpu::pager::band_sample(eligible, advanced, wider, band);
 }
-bool prefetch_ready() noexcept { return gpu::pager::prefetch_ready(); }
+uint32_t prefetch_step() noexcept { return gpu::pager::prefetch_step(); }
 uint32_t cardmem_texture_drop() { return gpu::cardmem::texture_drop(); }
 void cardmem_texture_drop_placed() { gpu::cardmem::texture_drop_placed(); }
 void cardmem_ask_texture_drop(uint32_t levels) { gpu::cardmem::ask_texture_drop(levels); }

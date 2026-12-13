@@ -183,21 +183,13 @@ void frames(u32 n) {
 
 }  // namespace
 
-TEST(gpu_mips_watch_ids_and_grace) {
+TEST(gpu_mips_watch_ids) {
   const auto id = md::watch_id("0ef4382c/9336");
   CK(id && id->path == 0x0ef4382c && id->index == 9336);
   CK(!md::watch_id("0ef4382c/"));
   CK(!md::watch_id("0ef4382x/10"));
   CK(!md::watch_id("0ef4382c/4294967296"));
   CK(!md::watch_id("0ef4382c/1x"));
-  CK(md::mip_grace(18, 18, 2, 1024, 0, 1024, 17));
-  CK(!md::mip_grace(18, 19, 2, 1024, 0, 1024, 0));
-  CK(!md::mip_grace(18, 17, 2, 1024, 0, 1024, 17));
-  CK(!md::mip_grace(18, 17, 2, 1024, 1, 1024, 0));
-  CK(!md::mip_grace(18, 17, 2, 1024, 0, 512, 0));
-  CK(!md::mip_grace(18, 17, 3, 1024, 0, 1024, 0));
-  CK(!md::mip_grace(18, 17, 1, 2097152, 0, 2097152, 0));
-  CK(!md::mip_grace(0, 0, 1, 1024, 0, 1024, 0));
 }
 
 TEST(gpu_mips_churn_reversal_window_is_per_handle) {

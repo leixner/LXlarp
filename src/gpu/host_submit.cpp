@@ -1,5 +1,6 @@
 // host.rs's Host::submit (gpu/host_submit.h); every outside call through SubmitCalls.
 // shadow_copy.h first: <windows.h> (host_cardwork.h's) defines `small`.
+#include "larp/gpu/sync_trace.h"
 #include "larp/gpu/shadow_copy.h"
 #include "larp/gpu/shadow_lookup.h"
 
@@ -663,6 +664,7 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
     k.working(false);
     {
       const auto waiting = submitzones::within(submitzones::Kind::Landings);
+      const sync_trace::Scope timing(sync_trace::Phase::Landing);
       k.wait_event(host);
     }
     k.stood(sending);

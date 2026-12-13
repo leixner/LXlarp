@@ -109,7 +109,7 @@ void free_map(u8* map);
 // The allocator's frame line, in every build.
 void line(f64 frames);
 void present_probe(u64 compiling, u64 draws);
-[[nodiscard]] bool prefetch_ready() noexcept;
+[[nodiscard]] uint32_t prefetch_step() noexcept;
 void band_sample(bool eligible, bool advanced, bool wider, u32 band) noexcept;
 
 // The streamed pool as cardmem's streaming pressure reads it: hand-outs
@@ -157,6 +157,34 @@ constexpr u32 prefetch_frames(u32 quiet, u64 used, u64 budget, u64 allowance, u6
   return quiet < 8 ? quiet + 1 : 8;
 }
 
+
+// Only the selector reads this state. No allocation, budget, or mapping
+// decision uses it. Step 7 includes the outer band, steps 1..6 are near only.
+struct NearPrefetch {
+  u32 quiet = 0, step = 0;
+  constexpr u32 update(bool full, u64 used, u64 budget, u64 spare, u64 refusals) noexcept {
+    constexpr u64 mib = u64{1} << 20;
+    if (full) {
+      quiet = 0;
+      return step = 7;
+    }
+    const u64 pool = budget > used ? budget - used : 0;
+    // Never smooth over an allocation failure, missing budget or exhausted pool.
+    if (refusals || pool < 8 * mib || spare < 64 * mib) {
+      quiet = 0;
+      return step = 0;
+    }
+    if (pool >= 32 * mib && spare >= 96 * mib) {
+      if (quiet < 4) ++quiet;
+      if (step || quiet == 4) return step = 6;
+    } else {
+      quiet = 0;
+    }
+    // A soft loss of headroom tapers the near extension over six frames.
+    if (step) --step;
+    return step;
+  }
+};
 
 inline constexpr usize kSlot = usize{4} << 10;
 // The smallest chunk that gets a block of its own.

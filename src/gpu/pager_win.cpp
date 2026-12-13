@@ -110,7 +110,8 @@ std::atomic<u64> g_committed{0};
 std::atomic<u64> g_refused_total{0}, g_pressure_total{0};
 std::atomic<u64> g_band_samples{0}, g_band_ready{0}, g_wider{0};
 std::array<std::atomic<u64>, 4> g_advanced{};
-std::atomic<bool> g_prefetch{false};
+std::atomic<u32> g_prefetch{0};
+std::atomic<u64> g_near_frames{0}, g_taper_frames{0};
 std::atomic<u64> g_ready_frames{0};
 // Count actual sleeps separately from the refusal burst and the generation
 // recheck. Timed only with submission diagnostics enabled.
@@ -558,7 +559,8 @@ std::optional<State> g_state;
 // multiple of 64 KiB, as the title counts its use. Only lower: one at or
 // above the title's leaves the title's.
 void lower_budget() {
-  g_prefetch = false;
+  g_prefetch = 0;
+  g_near_frames = g_taper_frames = 0;
   g_ready_frames = 0;
   g_reuse_slots = false;
   g_burst_ceiling = 0;
@@ -826,7 +828,8 @@ void reset() {
   g_budget_from.store(kBudgetTitles, std::memory_order_relaxed);
   g_native_budget.store(0, std::memory_order_relaxed);
   g_burst_ceiling = 0;
-  g_prefetch = false;
+  g_prefetch = 0;
+  g_near_frames = g_taper_frames = 0;
   g_ready_frames = 0;
   g_reuse_slots = false;
   g_partial_hits = g_too_large = g_no_spare = g_cap_hit = 0;
@@ -1205,18 +1208,21 @@ void band_sample(bool eligible, bool advanced, bool wider, u32 band) noexcept {
   if (wider) g_wider.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool prefetch_ready() noexcept { return g_prefetch.load(std::memory_order_relaxed); }
+uint32_t prefetch_step() noexcept { return g_prefetch.load(std::memory_order_relaxed); }
 
 void present_probe(u64 compiling, u64 draws) {
   static const bool ahead = requested("LARP_MIP_PREFETCH");
   static const bool filter = requested("LARP_MIP_FILTER_SIZE");
   static const bool hysteresis = requested("LARP_MIP_HYSTERESIS");
+  static const bool independent = requested("LARP_MIP_BASE_POOL");
   static const bool trace = requested("LARP_STREAM_HITCH");
   if (!ahead && !trace) return;
+  thread_local NearPrefetch selector;
   // Called once by the presentation meter. Never take the allocator lock.
   const auto sample = pressure_sample();
   if (!sample) {
-    g_prefetch.store(false, std::memory_order_relaxed);
+    selector = {};
+    g_prefetch.store(0, std::memory_order_relaxed);
     return;
   }
   const auto [total, used, budget] = *sample;
@@ -1233,10 +1239,16 @@ void present_probe(u64 compiling, u64 draws) {
   const u64 delta = total >= prev.refused ? total - prev.refused : 0;
   const u64 blocked = pressure >= prev.pressure ? pressure - prev.pressure : 0;
   const u32 quiet = prefetch_frames(prev.quiet, used, budget, allowance, filter ? blocked : delta, hysteresis);
-  const bool ready = ahead && quiet == 8;
-  const bool was_ready = prefetch_ready();
-  g_prefetch.store(ready, std::memory_order_relaxed);
-  if (ready) g_ready_frames.fetch_add(1, std::memory_order_relaxed);
+  const bool full = ahead && quiet == 8;
+  const u32 step = independent && ahead
+                       ? selector.update(full, used, budget, g_spare.load(std::memory_order_relaxed),
+                                         filter ? blocked : delta)
+                       : (full ? 7u : 0u);
+  const bool was_ready = prefetch_step() != 0;
+  g_prefetch.store(step, std::memory_order_relaxed);
+  if (step) g_ready_frames.fetch_add(1, std::memory_order_relaxed);
+  if (step && step < 7) g_near_frames.fetch_add(1, std::memory_order_relaxed);
+  if (step && step < 6) g_taper_frames.fetch_add(1, std::memory_order_relaxed);
   const auto elapsed = std::chrono::duration<double, std::milli>(now - prev.at).count();
   if (trace && elapsed >= 120.0)
     log_text(Level::Info, kModule,
@@ -1261,8 +1273,10 @@ void line(f64 frames) {
                std::format("mip bands: samples={} eligible={} to1={} to2={} to3={} wider={}",
                            g_band_samples.exchange(0), g_band_ready.exchange(0), g_advanced[1].exchange(0),
                            g_advanced[2].exchange(0), g_advanced[3].exchange(0), g_wider.exchange(0)));
-      log_text(Level::Info, kModule, std::format("mip prefetch: ready_frames={} frames={:.0f}",
-               g_ready_frames.exchange(0, std::memory_order_relaxed), frames));
+      log_text(Level::Info, kModule,
+               std::format("mip prefetch: ready_frames={} frames={:.0f} near_only={} taper={}",
+                           g_ready_frames.exchange(0, std::memory_order_relaxed), frames,
+                           g_near_frames.exchange(0), g_taper_frames.exchange(0)));
     }
     const auto parks = g_parks.exchange(0, std::memory_order_relaxed);
     const auto wakes = g_park_wakes.exchange(0, std::memory_order_relaxed);

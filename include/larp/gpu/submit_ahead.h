@@ -49,7 +49,8 @@ class Line {
   void run();
   const usize capacity_;
   std::mutex mutex_;
-  std::condition_variable given_, ran_;
+  std::condition_variable given_, ran_, space_;
+  usize producers_waiting_ = 0;
   std::deque<std::function<void()>> queue_;
   u64 pushed_ = 0, done_ = 0;
   bool stopping_ = false;

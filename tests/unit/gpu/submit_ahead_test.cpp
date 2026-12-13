@@ -1,5 +1,7 @@
 // The bounded FIFO used for detached ordinary queue submissions.
 #include <future>
+#include <atomic>
+#include "larp/gpu/sync_trace.h"
 #include <mutex>
 #include <vector>
 
@@ -8,6 +10,33 @@
 
 using namespace larp;
 namespace sa = larp::gpu::submit_ahead;
+
+TEST(submit_ahead_split_wakeups_multiple_producers_and_drainers) {
+  sa::detail::Line line(1);
+  std::atomic<int> completed{0};
+  std::vector<std::future<void>> tasks;
+  for (int producer = 0; producer < 4; ++producer) {
+    tasks.push_back(std::async(std::launch::async, [&] {
+      for (int i = 0; i < 40; ++i) {
+        line.push([&] { ++completed; });
+        if (i % 5 == 0) line.drain();
+      }
+    }));
+  }
+  for (auto& t : tasks) t.get();
+  line.drain();
+  CHECK(completed == 160);
+  CHECK(!line.busy());
+}
+
+TEST(submit_sync_peaks_are_independent_and_reset) {
+  namespace trace = larp::gpu::sync_trace;
+  (void)trace::take(trace::Phase::Drain);
+  trace::add(trace::Phase::Drain, 400);
+  trace::add(trace::Phase::Drain, 300);
+  CHECK(trace::take(trace::Phase::Drain) == 400);
+  CHECK(trace::take(trace::Phase::Drain) == 0);
+}
 
 TEST(submit_ahead_only_detaches_ordered_wait_free_graphics_batches) {
   CHECK(sa::detail::eligible(0, true, true, true, true));

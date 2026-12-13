@@ -129,6 +129,26 @@ TEST(gpu_pager_size_policy_does_not_mask_real_pressure) {
   CHECK(pd::prefetch_frames(8, 133 * kMib, 100 * kMib, 64 * kMib, 0) == 0);
 }
 
+TEST(gpu_pager_near_bands_use_base_headroom_and_stop_on_pressure) {
+  pd::NearPrefetch gate;
+  const auto step = [&](u64 free, u64 spare, u64 refused = 0) {
+    return gate.update(false, (100 - free) * kMib, 100 * kMib, spare * kMib, refused);
+  };
+  for (int i = 0; i < 3; ++i) CHECK(step(32, 96) == 0);
+  CHECK(step(32, 96) == 6);
+  for (u32 i = 6; i > 0; --i) CHECK(step(16, 80) == i - 1);
+  CHECK(step(16, 80) == 0);
+  CHECK(gate.update(true, 0, 100 * kMib, 512 * kMib, 0) == 7);
+  CHECK(step(31, 96) == 6);
+  CHECK(step(8, 64) == 5);
+  CHECK(step(32, 96, 1) == 0);
+  gate.step = 4;
+  CHECK(step(7, 96) == 0);
+  gate.step = 6;
+  CHECK(step(32, 63) == 0);
+  CHECK(gate.update(false, 0, 0, 100 * kMib, 0) == 0);
+}
+
 TEST(gpu_pager_prefetch_distinct_resume_margin) {
   CHECK(pd::prefetch_frames(7, 117 * kMib, 100 * kMib, 64 * kMib, 0, true) == 0);
   CHECK(pd::prefetch_frames(7, 116 * kMib, 100 * kMib, 64 * kMib, 0, true) == 8);

@@ -1,3 +1,4 @@
+#include "larp/gpu/sync_trace.h"
 #include "larp/gpu/fence.h"
 #include "larp/gpu/title_wait.h"
 #include "larp/gpu/submit_ahead.h"
@@ -58,6 +59,7 @@ u64 completed(This self) {
 template <class Settle>
 Hresult wait_null_event_with(Fence& f, u64 value, Settle&& settle) {
   if (f.value.load(std::memory_order_acquire) >= value) return object::kOk;
+  const sync_trace::Scope timing(sync_trace::Phase::Fence);
   settle();
   std::unique_lock lock(f.mu);
   f.blocked.fetch_add(1, std::memory_order_relaxed);

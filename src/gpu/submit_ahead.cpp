@@ -1,3 +1,4 @@
+#include "larp/gpu/sync_trace.h"
 #include "larp/gpu/submit_ahead.h"
 #include "larp/gpu/record_samples.h"
 
@@ -93,7 +94,12 @@ Line::~Line() {
 
 void Line::push(std::function<void()> work) {
   std::unique_lock lock(mutex_);
-  while (queue_.size() >= capacity_) ran_.wait(lock);
+  if (queue_.size() >= capacity_) {
+    const sync_trace::Scope timing(sync_trace::Phase::Capacity);
+    ++producers_waiting_;
+    space_.wait(lock, [&] { return queue_.size() < capacity_; });
+    --producers_waiting_;
+  }
   queue_.push_back(std::move(work));
   ++pushed_;
   lock.unlock();
@@ -116,6 +122,7 @@ void Line::drain() {
   // Snapshot the last published ticket, even if its item is already in flight.
   const u64 target = pushed_;
   if (done_ >= target) return;
+  const sync_trace::Scope blocked(sync_trace::Phase::Drain);
   const record_samples::Scope timing(record_samples::Phase::Drain);
   ran_.wait(lock, [&] { return done_ >= target; });
 }
@@ -131,15 +138,19 @@ void Line::run() {
   (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   for (;;) {
     std::function<void()> work;
+    bool wake_producer = false;
     {
       std::unique_lock lock(mutex_);
       given_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
       if (stopping_ && queue_.empty()) return;
       work = std::move(queue_.front());
       queue_.pop_front();
-      ran_.notify_all();
+      wake_producer = producers_waiting_ != 0;
     }
+    // A dequeue makes space, but cannot satisfy a completion ticket.
+    if (wake_producer) space_.notify_one();
     try {
+      const sync_trace::Scope timing(sync_trace::Phase::Worker);
       work();
     } catch (...) {
       log_text(Level::Error, "larp_gpu::submit_ahead",

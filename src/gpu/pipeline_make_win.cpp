@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "larp/gpu/sync_trace.h"
 #include "larp/core/hash.h"
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
@@ -706,6 +707,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
     }
   }
   const Duration waited = since(started);
+  if (sync_trace::enabled())
+    sync_trace::add(here ? sync_trace::Phase::PipelineMake : sync_trace::Phase::PipelineWait,
+                    static_cast<u64>(waited.count() / 1000));
   g_blocked_us.fetch_add(static_cast<u64>(waited.count() / 1000), kRelaxed);
   if (detail::long_in_play(waited, holding_input())) {
     // Said for the first 16 and then at each power of two: which pipeline a
