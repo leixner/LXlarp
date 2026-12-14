@@ -1,6 +1,16 @@
-# LXlarp++
+# LXlarp++ (Archived)
 
-**LXlarp++ is an unofficial community fork of [LarpCity Neo](https://github.com/larpcity/larpcity-neo), the C++ edition of LarpCity. It is not made, endorsed or supported by the LarpCity project.**
+> [!IMPORTANT]
+> **LXlarp++ has been decommissioned and archived.**
+>
+> Upstream [LarpCity Neo](https://github.com/larpcity/larpcity-neo) is now actively reviewing and merging community pull requests. Rather than maintaining a separate fork, all proven optimizations from LXlarp++ have been contributed directly upstream to **`larpcity/larpcity-neo`**:
+>
+> - **Merged upstream:** [#384](https://github.com/larpcity/larpcity-neo/pull/384) (async compute lane eligibility), [#386](https://github.com/larpcity/larpcity-neo/pull/386) (64 KiB upload bump arena), [#387](https://github.com/larpcity/larpcity-neo/pull/387) (opt-in `LARP_GPU_LTCG` & `LARP_AVX2`), [#389](https://github.com/larpcity/larpcity-neo/pull/389)
+> - **Open upstream:** [#380](https://github.com/larpcity/larpcity-neo/pull/380) (opt-in `LARP_SUBMIT_AHEAD` async submission/present), [#385](https://github.com/larpcity/larpcity-neo/pull/385) (owner-thread `OwnerMutex` list recording), [#394](https://github.com/larpcity/larpcity-neo/pull/394) (`HostList`/`Deferred` `FlatMap`), [#395](https://github.com/larpcity/larpcity-neo/pull/395) (`draw::State` `FlatMap`), [#396](https://github.com/larpcity/larpcity-neo/pull/396) (`used_pipeline` O(1) cache), [#397](https://github.com/larpcity/larpcity-neo/pull/397) (`direct_host_list` fast path), [#398](https://github.com/larpcity/larpcity-neo/pull/398) (`Shadow`/`Batch`/submit/vertex-scan CPU opts), [#399](https://github.com/larpcity/larpcity-neo/pull/399) (descriptor staging concurrency & watch opts), [#400](https://github.com/larpcity/larpcity-neo/pull/400) (`upload_view_gpu` & direct `DrawHooks` fast paths)
+>
+> Please use **[larpcity/larpcity-neo](https://github.com/larpcity/larpcity-neo)** going forward. Existing LXlarp++ releases (`0.1.0`–`0.4.1`) remain available here for historical reference only.
+
+**LXlarp++ was an unofficial community fork of [LarpCity Neo](https://github.com/larpcity/larpcity-neo), the C++ edition of LarpCity. It is not made, endorsed or supported by the LarpCity project.**
 
 > - **Looking for LarpCity?** The regular builds, docs and support are at [larpcity/larp](https://github.com/larpcity/larp). The official C++ edition is [larpcity/larpcity-neo](https://github.com/larpcity/larpcity-neo).
 > - **Please don't report LXlarp++ problems to LarpCity.** Report them [here](https://github.com/leixner/LXlarp/issues).
